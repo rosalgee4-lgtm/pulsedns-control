@@ -29,6 +29,13 @@
       "when": 1795156472451,
       "tag": "0003_shared_dns_assignment",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "5",
+      "when": 1796232044037,
+      "tag": "0004_event_dns_owner",
+      "breakpoints": true
     }
   ]
 }

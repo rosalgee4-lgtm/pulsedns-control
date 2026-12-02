@@ -682,7 +682,7 @@ export default function Dashboard({ basePath, user, initialNodes, initialDomains
             </section>}
   
             {activeView === 'records' && <section className="view-page" aria-label={viewTitles.records}>
-              <DnsPanel nodes={nodes} onCreate={openCreateModal} onEdit={beginNodeEdit} notice={nodeEditNotice} />
+              <DnsPanel nodes={nodes.filter((node) => !node.sharedWithMe)} onCreate={openCreateModal} onEdit={beginNodeEdit} notice={nodeEditNotice} />
               <SharedDnsPanel apiPath={apiPath} user={user} nodes={nodes} records={dnsRecords} domains={domainsOwnedBy(user.id)} onRecordsChange={setDnsRecords} onEvents={(added) => setEvents((current) => [...added, ...current].slice(0, 100))} />
             </section>}
   

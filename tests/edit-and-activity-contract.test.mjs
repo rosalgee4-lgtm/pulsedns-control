@@ -132,7 +132,7 @@ test('Nyanpass machine service names are immutable so an old VPS service is neve
 test('browser node DTO excludes credential hashes and internal operation identities', () => {
   assert.match(page, /initialNodes=\{await listNodes\(db, user\)\}/);
   assert.match(nyanpassRoute, /nodes: await listNodes\(db, user\)/);
-  assert.match(dashboardData, /\.\.\.nodeResponse\(node\),\s*ownerName/);
+  assert.match(dashboardData, /\.\.\.nodeResponse\(node\),\s*\.\.\.hiddenDns,\s*ownerName/);
   assert.doesNotMatch(nodeResponse, /\.\.\.node|tokenHash|provisionAttemptId|dnsOperationId/);
   assert.doesNotMatch(dashboard, /tokenHash/);
 });

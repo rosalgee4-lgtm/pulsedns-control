@@ -390,6 +390,7 @@ export async function PATCH(request: Request) {
         level: result.ok ? 'info' : 'error',
         kind: result.ok ? 'dns_synced' : 'dns_failed',
         message: result.ok ? `${target.type} 记录 ${target.record} 已按修改后的配置同步` : `${target.type} 同步失败：${result.error}`,
+        dnsOwnerId: current.ownerId,
         ipType: target.type,
         ip: target.ip,
         createdAt: now,

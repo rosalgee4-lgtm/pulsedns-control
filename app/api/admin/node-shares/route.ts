@@ -100,6 +100,7 @@ export async function DELETE(request: Request) {
             ? `${target.type} 记录 ${label} 已停止同步，并在阿里云上暂停解析`
             : `${target.type} 记录 ${label} 已停止同步，但阿里云暂停解析失败：${result.error}；请到阿里云控制台手动暂停`,
           ipType: target.type,
+          dnsOwnerId: userId,
           createdAt: new Date(),
         });
       }

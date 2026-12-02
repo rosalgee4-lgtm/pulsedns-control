@@ -70,7 +70,7 @@ export async function POST(request: Request) {
         const result = await syncAliDnsRecord(target.domainName, target.record, report.type, report.ip);
         if (!result.ok) {
           failures.push(`${report.type} ${target.label}: ${result.error}`);
-          await logDnsFailure(db, { nodeId: node.id, type: report.type, ip: report.ip, recordLabel: target.label, error: result.error, now });
+          await logDnsFailure(db, { nodeId: node.id, dnsOwnerId: target.ownerId, type: report.type, ip: report.ip, recordLabel: target.label, error: result.error, now });
           continue;
         }
         if (previous !== report.ip || !('unchanged' in result)) {
@@ -78,6 +78,7 @@ export async function POST(request: Request) {
             nodeId: node.id,
             kind: 'dns_synced',
             message: previous === report.ip ? `${report.type} 记录 ${target.label} 已重新校准` : `${report.type} 记录 ${target.label} 已同步`,
+            dnsOwnerId: target.ownerId,
             ipType: report.type,
             ip: report.ip,
             createdAt: now,
@@ -94,6 +95,7 @@ export async function POST(request: Request) {
           failures.push(`${report.type}: ${result.error}`);
           await logDnsFailure(db, {
             nodeId: node.id,
+            dnsOwnerId: snapshot.ownerId,
             type: report.type,
             ip: report.ip,
             recordLabel: record === '@' ? snapshot.domainName : `${record}.${snapshot.domainName}`,
@@ -112,6 +114,7 @@ export async function POST(request: Request) {
             message: previous === report.ip
               ? `${report.type} 记录 ${record} 已重新校准`
               : `${report.type} 记录 ${record} 已同步`,
+            dnsOwnerId: snapshot.ownerId,
             ipType: report.type,
             ip: report.ip,
             createdAt: now,
@@ -156,6 +159,7 @@ async function updateReportedIp(db: AppDb, nodeId: string, report: AddressReport
 
 async function logDnsFailure(db: AppDb, input: {
   nodeId: string;
+  dnsOwnerId: string;
   type: AddressType;
   ip: string;
   recordLabel: string;
@@ -177,6 +181,7 @@ async function logDnsFailure(db: AppDb, input: {
     level: 'error',
     kind: 'dns_failed',
     message: `${messagePrefix}${input.error}`,
+    dnsOwnerId: input.dnsOwnerId,
     ipType: input.type,
     ip: input.ip,
     createdAt: input.now,

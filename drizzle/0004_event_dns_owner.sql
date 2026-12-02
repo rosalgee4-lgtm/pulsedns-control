@@ -1,0 +1,1 @@
+ALTER TABLE `events` ADD `dns_owner_id` varchar(36);

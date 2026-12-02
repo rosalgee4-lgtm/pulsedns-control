@@ -49,7 +49,7 @@ const accountsRoute = await import('../app/api/admin/aliyun-accounts/route.ts');
 const domainsRoute = await import('../app/api/admin/domains/route.ts');
 const usersRoute = await import('../app/api/admin/users/route.ts');
 const reportRoute = await import('../app/api/v1/report/route.ts');
-const { listDnsRecords } = await import('../lib/dashboard-data.ts');
+const { listDnsRecords, listEvents, listNodes } = await import('../lib/dashboard-data.ts');
 
 const url = 'https://panel.test/api/x';
 const ny = (flags) => `bash <(curl -fLSs https://dl.nyafw.com/download/nyanpass-install.sh) rel_nodeclient "${flags}"`;
@@ -104,6 +104,34 @@ test('the admin assigns a record on their own domain that follows the machine, a
   assert.equal(lookup('jp1', 'admin.example').Value, '198.51.100.20');
 });
 
+test('a sharee never sees the owner\'s domain or another sharee\'s records', async () => {
+  const otherUser = await createUser('other', 'other-password-123');
+  const other = await sessionFor('other');
+  await addDomain(other, 'OTHERKEY0001', 'other.example');
+  assert.equal((await sharesRoute.POST(api(url, 'POST', { nodeId, userId: otherUser.id }, adminCookie))).status, 201);
+  assert.equal((await dnsRoute.POST(api(url, 'POST', { nodeId, domainName: 'other.example', recordV4: 'theirs' }, other))).status, 201);
+  assert.equal((await report('198.51.100.25')).status, 200);
+
+  const viewer = { id: tenantUser.id, username: 'tenant', role: 'user' };
+  const [node] = await listNodes(db, viewer);
+  assert.equal(node.sharedWithMe, true);
+  assert.equal(node.domainName, null);
+  assert.equal(node.recordV4, null);
+  assert.equal(node.recordV6, null);
+  assert.equal(node.ipv4, '198.51.100.25', 'the machine address itself is still visible');
+  assert.deepEqual((await listDnsRecords(db, viewer)).map((record) => record.recordV4).sort(), ['jp2', 'mine']);
+  const seen = JSON.stringify(await listEvents(db, viewer));
+  assert.doesNotMatch(seen, /admin\.example|jp1|other\.example|theirs/);
+  assert.match(seen, /jp2\.second\.example/, 'the sharee still sees events about their own records');
+  assert.match(seen, /mine\.tenant\.example/);
+
+  const adminView = JSON.stringify(await listEvents(db, { id: 'admin', username: 'admin', role: 'admin' }));
+  assert.match(adminView, /jp1/);
+  assert.match(adminView, /theirs\.other\.example/);
+
+  assert.equal((await sharesRoute.DELETE(api(`${url}?nodeId=${nodeId}&userId=${otherUser.id}`, 'DELETE', undefined, adminCookie))).status, 200);
+});
+
 test('unsharing stops syncing and pauses every record of that user on Aliyun; reassigning resumes it', async () => {
   const unshared = await json(await sharesRoute.DELETE(api(`${url}?nodeId=${nodeId}&userId=${tenantUser.id}`, 'DELETE', undefined, adminCookie)));
   assert.equal(unshared.status, 200, JSON.stringify(unshared.body));
@@ -112,10 +140,10 @@ test('unsharing stops syncing and pauses every record of that user on Aliyun; re
   assert.equal(lookup('mine', 'tenant.example').Status, 'DISABLE');
   assert.equal(lookup('jp1', 'admin.example').Status, 'ENABLE', 'the owner\'s record is untouched');
   assert.equal((await database.query('SELECT COUNT(*) AS n FROM node_dns_records WHERE node_id = ?', [nodeId]))[0].n, 0);
-  assert.equal((await database.query("SELECT COUNT(*) AS n FROM events WHERE node_id = ? AND kind = 'dns_paused'", [nodeId]))[0].n, 2);
+  assert.equal((await database.query("SELECT COUNT(*) AS n FROM events WHERE node_id = ? AND kind = 'dns_paused' AND dns_owner_id = ?", [nodeId, tenantUser.id]))[0].n, 2);
 
   assert.equal((await report('198.51.100.30')).status, 200);
-  assert.equal(lookup('jp2', 'second.example').Value, '198.51.100.20', 'no longer synced');
+  assert.equal(lookup('jp2', 'second.example').Value, '198.51.100.25', 'no longer synced');
 
   assert.equal((await sharesRoute.POST(api(url, 'POST', { nodeId, userId: tenantUser.id }, adminCookie))).status, 201);
   assert.equal((await assign({ domainName: 'second.example', recordV4: 'jp2' })).status, 201);
@@ -144,7 +172,7 @@ test('the admin can rename any user including themselves; others cannot', async 
   assert.equal((await rename(tenantUser.id, 'tenant2')).status, 200);
   assert.equal((await rename(adminRow.id, 'root-admin')).status, 200);
   const names = (await database.query('SELECT username FROM users ORDER BY username')).map((row) => row.username);
-  assert.deepEqual(names, ['root-admin', 'tenant2']);
+  assert.deepEqual(names, ['other', 'root-admin', 'tenant2']);
   // 已登录的会话不受改名影响。
   assert.equal((await usersRoute.GET(api(url, 'GET', undefined, adminCookie))).status, 200);
   assert.equal((await dnsRoute.POST(api(url, 'POST', { nodeId, domainName: 'tenant.example', recordV4: 'x' }, tenant))).status, 404, 'tenant session still valid (not shared any more)');

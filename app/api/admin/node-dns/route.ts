@@ -57,7 +57,7 @@ export async function POST(request: Request) {
     const returnedEvents = [];
     const created = { nodeId, level: 'info', kind: 'dns_record_added', message: assignedBy
       ? `${user.username} 给 ${owner.username} 分配了机器 ${node?.name ?? ''} 上的解析 ${labels}`
-      : `${user.username} 在机器 ${node?.name ?? ''} 上添加了解析 ${labels}`, createdAt: now };
+      : `${user.username} 在机器 ${node?.name ?? ''} 上添加了解析 ${labels}`, dnsOwnerId: owner.id, createdAt: now };
     const [{ id: createdEventId }] = await db.insert(events).values(created).$returningId();
     returnedEvents.push({ ...created, id: createdEventId, nodeName: node?.name ?? '' });
 
@@ -74,6 +74,7 @@ export async function POST(request: Request) {
         level: result.ok ? 'info' : 'error',
         kind: result.ok ? 'dns_synced' : 'dns_failed',
         message: result.ok ? `${target.type} 记录 ${label} 已同步` : `${target.type} 记录 ${label} 同步失败：${result.error}`,
+        dnsOwnerId: owner.id,
         ipType: target.type,
         ip: target.ip,
         createdAt: now,
@@ -109,7 +110,7 @@ export async function DELETE(request: Request) {
     await db.delete(nodeDnsRecords).where(eq(nodeDnsRecords.id, id));
     const [node] = await db.select({ name: nodes.name }).from(nodes).where(eq(nodes.id, record.nodeId)).limit(1);
     const labels = [record.recordV4 && `A ${dnsLabel(record.domainName, record.recordV4)}`, record.recordV6 && `AAAA ${dnsLabel(record.domainName, record.recordV6)}`].filter(Boolean).join('、');
-    await db.insert(events).values({ nodeId: record.nodeId, kind: 'dns_record_removed', message: `${user.username} 移除了机器 ${node?.name ?? ''} 上的解析 ${labels}`, createdAt: new Date() });
+    await db.insert(events).values({ nodeId: record.nodeId, kind: 'dns_record_removed', message: `${user.username} 移除了机器 ${node?.name ?? ''} 上的解析 ${labels}`, dnsOwnerId: record.ownerId, createdAt: new Date() });
     return Response.json({ status: 'ok', warnings: ['阿里云上已有的记录不会自动删除，如已不再使用请到阿里云控制台清理'] });
   } finally {
     await releaseNodeOperationLock(db, record.nodeId, operationId);

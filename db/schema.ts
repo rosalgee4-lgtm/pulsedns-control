@@ -121,6 +121,8 @@ export const events = mysqlTable('events', {
   message: text('message').notNull(),
   ipType: varchar('ip_type', { length: 4 }),
   ip: varchar('ip', { length: 45 }),
+  // 解析类事件所属的用户（解析的拥有者）。共享机器上的其他用户看不到不属于自己的解析事件。
+  dnsOwnerId: varchar('dns_owner_id', { length: 36 }),
   createdAt: timestamp('created_at').notNull(),
 }, (table) => [
   index('idx_events_node_created').on(table.nodeId, table.createdAt),
