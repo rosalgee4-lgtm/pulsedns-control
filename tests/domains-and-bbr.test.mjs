@@ -75,4 +75,8 @@ test('BBR profile is chosen per node, defaults to c6in, and OPTIMIZE is always o
   assert.match(nyp.startupScript, /^bbr_profile='nyp'$/m);
   const [nypRow] = await database.query('SELECT bootstrap_payload_ciphertext AS ciphertext FROM nodes WHERE id = ?', [nyp.node.id]);
   assert.equal((await decryptBootstrapPayload(nypRow.ciphertext, { nodeId: nyp.node.id, generation: 1 })).bbrProfile, 'nyp');
+
+  const none = await (await createNode({ name: 'plain-node', recordV4: '', bbrProfile: 'none' })).json();
+  assert.match(none.connectCommand, /^wget -O '\/root\/plain-node_none_install\.sh' .* probe '[^']+' 'none'$/);
+  assert.match(none.startupScript, /^bbr_profile='none'$/m);
 });
