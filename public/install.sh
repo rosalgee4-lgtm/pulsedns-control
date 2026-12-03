@@ -15,7 +15,7 @@ TOKEN="${TOKEN:-}"
 ROOT_PASSWORD="${ROOT_PASSWORD:-}"
 APPLY_BBR=""
 # 整机 BBR/sysctl 配置：c6in = 10MB 缓冲（默认），c5in = 50MB 缓冲；nyp = 不写 /etc/sysctl.conf，
-# 改由 Nyanpass 官方安装器的系统参数优化（OPTIMIZE=1）配置。由面板生成的命令指定。
+# 改由 Nyanpass 官方安装器的系统参数优化（OPTIMIZE=1）配置；none = 不做任何系统参数优化。由面板生成的命令指定。
 BBR_PROFILE="c6in"
 CHECK_INTERVAL=10
 LOG_FILE="/var/log/ddns-monitor.log"
@@ -865,15 +865,19 @@ write_nyanpass_start_script() {
 }
 
 valid_bbr_profile() {
-    [[ "$1" == "c5in" || "$1" == "c6in" || "$1" == "nyp" ]]
+    [[ "$1" == "c5in" || "$1" == "c6in" || "$1" == "nyp" || "$1" == "none" ]]
 }
 
 configure_bbr() {
     local net_buffer_max="" tcp_buffer=""
     need_root
-    valid_bbr_profile "$BBR_PROFILE" || fail "BBR 优化只能为 c5in、c6in 或 nyp"
+    valid_bbr_profile "$BBR_PROFILE" || fail "BBR 优化只能为 c5in、c6in、nyp 或 none"
     if [[ "$BBR_PROFILE" == "nyp" ]]; then
         log INFO "使用 Nyanpass 官方 BBR 优化（OPTIMIZE=1），不修改 /etc/sysctl.conf"
+        return 0
+    fi
+    if [[ "$BBR_PROFILE" == "none" ]]; then
+        log INFO "已选择不优化：不修改 /etc/sysctl.conf，也不开启 Nyanpass 系统参数优化"
         return 0
     fi
     if [[ "$BBR_PROFILE" == "c5in" ]]; then
@@ -1778,9 +1782,9 @@ if [[ $# -gt 0 ]]; then
 fi
 
 if [[ "$ACTION" == "probe" || "$ACTION" == "bootstrap" ]]; then
-    [[ $# -eq 1 || $# -eq 2 ]] || fail "用法：bash install.sh probe '<节点专属参数>' [c5in|c6in|nyp]"
+    [[ $# -eq 1 || $# -eq 2 ]] || fail "用法：bash install.sh probe '<节点专属参数>' [c5in|c6in|nyp|none]"
     if [[ $# -eq 2 ]]; then
-        valid_bbr_profile "$2" || fail "BBR 优化只能为 c5in、c6in 或 nyp"
+        valid_bbr_profile "$2" || fail "BBR 优化只能为 c5in、c6in、nyp 或 none"
         BBR_PROFILE="$2"
     fi
     bootstrap_node "$1"
@@ -1812,7 +1816,7 @@ while [[ $# -gt 0 ]]; do
             ;;
         --bbr-profile)
             [[ $# -ge 2 ]] || fail "--bbr-profile 缺少参数"
-            valid_bbr_profile "$2" || fail "BBR 优化只能为 c5in、c6in 或 nyp"
+            valid_bbr_profile "$2" || fail "BBR 优化只能为 c5in、c6in、nyp 或 none"
             BBR_PROFILE="$2"
             shift 2
             ;;

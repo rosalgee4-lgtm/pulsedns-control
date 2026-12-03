@@ -474,5 +474,11 @@ test('the nyp BBR profile leaves /etc/sysctl.conf alone and installs Nyanpass wi
   assert.equal(c6in.status, 0, c6in.stderr + c6in.stdout);
   assert.match(c6in.stdout, /INSTALL in optimize=0\nINSTALL out optimize=0\n/);
   assert.match(c6in.stdout, /\n1\n$/);
-  assert.match(source, /probe '<节点专属参数>' \[c5in\|c6in\|nyp\]/);
+  const none = run('none');
+  assert.equal(none.status, 0, none.stderr + none.stdout);
+  assert.match(none.stdout, /INSTALL in optimize=0\nINSTALL out optimize=0\n/);
+  assert.match(none.stdout, /已选择不优化/);
+  assert.doesNotMatch(none.stdout, /MODPROBE|SYSCTL/);
+  assert.match(none.stdout, /\n0\n$/);
+  assert.match(source, /probe '<节点专属参数>' \[c5in\|c6in\|nyp\|none\]/);
 });
