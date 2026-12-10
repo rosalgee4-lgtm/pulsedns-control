@@ -6,7 +6,7 @@ set -euo pipefail
 export LANG=C.UTF-8
 export LC_ALL=C.UTF-8
 
-VERSION="0.9.0"
+VERSION="0.9.1"
 CHECK_INTERVAL=10
 DNS_RECONCILE_INTERVAL=600
 REPORT_RETRY_MAX=300
@@ -296,7 +296,8 @@ get_ipv6() {
 
 notify_server() {
     local ip="$1" type="$2" resp=""
-    resp=$(curl -s --max-time 10 -X POST "${SERVER_URL}/api/v1/report" \
+    # 主控同步阿里云时会对限流和网络瞬断做有限重试，上报超时要覆盖这段时间。
+    resp=$(curl -s --connect-timeout 8 --max-time 28 -X POST "${SERVER_URL}/api/v1/report" \
         -H "Content-Type: application/json" \
         -H "X-Secret-Token: $TOKEN" \
         -d "{\"ip\":\"$ip\",\"type\":\"$type\",\"agentVersion\":\"$VERSION\"}" || true)
@@ -717,6 +718,7 @@ run_loop() {
     run_nyanpass_task_loop &
     local last_v4="" last_v6="" cur_v4="" cur_v6="" candidate_v4="" candidate_v6=""
     local now_epoch=0 last_reconcile_v4=0 last_reconcile_v6=0 retry_v4_at=0 retry_v6_at=0
+    local reconcile_v4_interval="$DNS_RECONCILE_INTERVAL" reconcile_v6_interval="$DNS_RECONCILE_INTERVAL"
     local retry_v4_delay="$CHECK_INTERVAL" retry_v6_delay="$CHECK_INTERVAL"
     while true; do
         now_epoch=$(date +%s)
@@ -729,11 +731,13 @@ run_loop() {
             [[ -z "$cur_v4" || "$cur_v4" == "$last_v4" ]] || log INFO "[A] IP 变化：${last_v4:-首次} -> $cur_v4"
         fi
         if [[ -n "$cur_v4" && $now_epoch -ge $retry_v4_at ]] \
-            && { [[ "$cur_v4" != "$last_v4" ]] || ((last_reconcile_v4 == 0 || now_epoch - last_reconcile_v4 >= DNS_RECONCILE_INTERVAL)); }; then
+            && { [[ "$cur_v4" != "$last_v4" ]] || ((last_reconcile_v4 == 0 || now_epoch - last_reconcile_v4 >= reconcile_v4_interval)); }; then
             [[ "$cur_v4" != "$last_v4" ]] || log INFO "[A] 开始周期性 DNS 校准 -> $cur_v4"
             if notify_server "$cur_v4" "A"; then
                 echo "$cur_v4" > "$CACHE_V4"
                 last_reconcile_v4=$now_epoch
+                # 每次校准后加随机抖动，避免多台探针长期固定在整点同时请求。
+                reconcile_v4_interval=$((DNS_RECONCILE_INTERVAL + RANDOM % 90))
                 retry_v4_at=0
                 retry_v4_delay="$CHECK_INTERVAL"
             else
@@ -751,11 +755,13 @@ run_loop() {
             [[ -z "$cur_v6" || "$cur_v6" == "$last_v6" ]] || log INFO "[AAAA] IP 变化：${last_v6:-首次} -> $cur_v6"
         fi
         if [[ -n "$cur_v6" && $now_epoch -ge $retry_v6_at ]] \
-            && { [[ "$cur_v6" != "$last_v6" ]] || ((last_reconcile_v6 == 0 || now_epoch - last_reconcile_v6 >= DNS_RECONCILE_INTERVAL)); }; then
+            && { [[ "$cur_v6" != "$last_v6" ]] || ((last_reconcile_v6 == 0 || now_epoch - last_reconcile_v6 >= reconcile_v6_interval)); }; then
             [[ "$cur_v6" != "$last_v6" ]] || log INFO "[AAAA] 开始周期性 DNS 校准 -> $cur_v6"
             if notify_server "$cur_v6" "AAAA"; then
                 echo "$cur_v6" > "$CACHE_V6"
                 last_reconcile_v6=$now_epoch
+                # 每次校准后加随机抖动，避免多台探针长期固定在整点同时请求。
+                reconcile_v6_interval=$((DNS_RECONCILE_INTERVAL + RANDOM % 90))
                 retry_v6_at=0
                 retry_v6_delay="$CHECK_INTERVAL"
             else

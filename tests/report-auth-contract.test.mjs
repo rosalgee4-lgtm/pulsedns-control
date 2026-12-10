@@ -30,8 +30,13 @@ test('monitor writes first-report evidence only after the master accepts it', ()
 test('unchanged addresses are periodically reconciled with bounded report retries', () => {
   assert.match(monitor, /DNS_RECONCILE_INTERVAL=600/);
   assert.match(monitor, /REPORT_RETRY_MAX=300/);
-  assert.match(monitor, /last_reconcile_v4 == 0 \|\| now_epoch - last_reconcile_v4 >= DNS_RECONCILE_INTERVAL/);
-  assert.match(monitor, /last_reconcile_v6 == 0 \|\| now_epoch - last_reconcile_v6 >= DNS_RECONCILE_INTERVAL/);
+  // 上报超时必须长于主控对阿里云的有限重试（3 次 × 8 秒 + 退避）。
+  assert.match(monitor, /curl -s --connect-timeout 8 --max-time 28 -X POST "\$\{SERVER_URL\}\/api\/v1\/report"/);
+  assert.match(monitor, /local reconcile_v4_interval="\$DNS_RECONCILE_INTERVAL" reconcile_v6_interval="\$DNS_RECONCILE_INTERVAL"/);
+  assert.match(monitor, /last_reconcile_v4 == 0 \|\| now_epoch - last_reconcile_v4 >= reconcile_v4_interval/);
+  assert.match(monitor, /reconcile_v4_interval=\$\(\(DNS_RECONCILE_INTERVAL \+ RANDOM % 90\)\)/);
+  assert.match(monitor, /last_reconcile_v6 == 0 \|\| now_epoch - last_reconcile_v6 >= reconcile_v6_interval/);
+  assert.match(monitor, /reconcile_v6_interval=\$\(\(DNS_RECONCILE_INTERVAL \+ RANDOM % 90\)\)/);
   assert.match(monitor, /retry_v4_delay=\$\(\(retry_v4_delay \* 2\)\)/);
   assert.match(monitor, /retry_v6_delay=\$\(\(retry_v6_delay \* 2\)\)/);
 });
