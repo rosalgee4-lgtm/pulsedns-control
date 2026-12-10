@@ -6,12 +6,13 @@ import { requireApiUser } from '@/lib/auth';
 import { syncAliDnsRecord } from '@/lib/alidns';
 import { dnsOwnershipConflictMessage, findDnsOwnershipConflict } from '@/lib/dns-ownership';
 import { acquireNodeOperationLock, releaseNodeOperationLock } from '@/lib/node-operation-lock';
-import { domainUsableBy, isSharedWith } from '@/lib/ownership';
-import { dnsLabel } from '@/lib/shared-dns';
+import { canAccessNode, domainUsableBy, isSharedWith, nodeOwner } from '@/lib/ownership';
+import { countOwnerDnsRecords, dnsLabel, MAX_EXTRA_DNS } from '@/lib/shared-dns';
 import { cleanText, normalizeDnsRr, normalizeDomainName, validDnsRr, validDomainName } from '@/lib/validation';
 
 // 共享机器上的解析：被分享的用户用自己的主域名与阿里云账号，把记录指向这台机器；机器换 IP 时自动同步。
 // 管理员也可以带上 userId，用自己的主域名给被分享用户分配解析；对方只能查看，不能修改或删除。
+// 机器的主人（或管理员）不带 userId 时，添加的是这台机器的「附加域名」：用机器主人的主域名，随机器地址一起同步。
 
 export async function POST(request: Request) {
   await ensureSchema();
@@ -23,25 +24,36 @@ export async function POST(request: Request) {
   const domainName = normalizeDomainName(body?.domainName);
   const recordV4 = normalizeDnsRr(body?.recordV4) || null;
   const recordV6 = normalizeDnsRr(body?.recordV6) || null;
-  if (!nodeId) return Response.json({ error: '请选择共享机器' }, { status: 400 });
+  if (!nodeId) return Response.json({ error: '请选择机器' }, { status: 400 });
   if (!domainName || !validDomainName(domainName)) return Response.json({ error: '请选择主域名' }, { status: 400 });
   if (!recordV4 && !recordV6) return Response.json({ error: '至少填写一个 IPv4 或 IPv6 主机记录' }, { status: 400 });
   if (recordV4 && !validDnsRr(recordV4)) return Response.json({ error: 'IPv4 主机记录格式无效' }, { status: 400 });
   if (recordV6 && !validDnsRr(recordV6)) return Response.json({ error: 'IPv6 主机记录格式无效' }, { status: 400 });
   const assigneeId = user.role === 'admin' ? cleanText(body?.userId, 64) : '';
   let owner = { id: user.id, username: user.username };
+  let domainOwnerId = user.id;
+  let extraDomain = false;
   if (assigneeId) {
     const [assignee] = await db.select({ id: users.id, username: users.username }).from(users).where(eq(users.id, assigneeId)).limit(1);
     if (!assignee || !await isSharedWith(db, assignee.id, nodeId)) return Response.json({ error: '这台机器没有分享给该用户' }, { status: 404 });
     owner = assignee;
-  } else if (!await isSharedWith(db, user.id, nodeId)) return Response.json({ error: '只能在分享给你的机器上添加解析' }, { status: 404 });
-  if (!await domainUsableBy(db, user.id, domainName)) return Response.json({ error: `主域名 ${domainName} 不在你的「阿里云主域名」列表中，请先添加` }, { status: 400 });
+  } else if (await canAccessNode(db, user, nodeId)) {
+    // 附加域名归机器主人所有，只能用机器主人自己的主域名。
+    const ownerId = await nodeOwner(db, nodeId);
+    const [nodeOwnerUser] = ownerId ? await db.select({ id: users.id, username: users.username }).from(users).where(eq(users.id, ownerId)).limit(1) : [];
+    if (!nodeOwnerUser) return Response.json({ error: '节点不存在' }, { status: 404 });
+    owner = nodeOwnerUser;
+    domainOwnerId = nodeOwnerUser.id;
+    extraDomain = true;
+  } else if (!await isSharedWith(db, user.id, nodeId)) return Response.json({ error: '只能在自己的机器或分享给你的机器上添加解析' }, { status: 404 });
+  if (!await domainUsableBy(db, domainOwnerId, domainName)) return Response.json({ error: domainOwnerId === user.id ? `主域名 ${domainName} 不在你的「阿里云主域名」列表中，请先添加` : `主域名 ${domainName} 不属于这台机器的所属用户` }, { status: 400 });
   const assignedBy = assigneeId ? user.id : null;
 
   const operationId = await acquireNodeOperationLock(db, nodeId);
   if (operationId === undefined) return Response.json({ error: '节点不存在' }, { status: 404 });
   if (operationId === null) return Response.json({ error: '节点正在处理其他操作，请稍后重试' }, { status: 409 });
   try {
+    if (extraDomain && await countOwnerDnsRecords(db, nodeId, owner.id) >= MAX_EXTRA_DNS) return Response.json({ error: `每个节点最多 ${MAX_EXTRA_DNS} 组附加域名` }, { status: 400 });
     const conflict = await findDnsOwnershipConflict(db, { domainName, recordV4, recordV6 });
     if (conflict) return Response.json({ error: dnsOwnershipConflictMessage(conflict) }, { status: 409 });
     const id = crypto.randomUUID();
@@ -52,7 +64,7 @@ export async function POST(request: Request) {
       if (isDuplicateKeyError(error)) return Response.json({ error: '该主机记录刚刚被其他解析占用，请刷新后重试' }, { status: 409 });
       throw error;
     }
-    const [node] = await db.select({ name: nodes.name, ipv4: nodes.ipv4, ipv6: nodes.ipv6 }).from(nodes).where(eq(nodes.id, nodeId)).limit(1);
+    const [node] = await db.select({ name: nodes.name, ipv4: nodes.ipv4, ipv6: nodes.ipv6, syncEnabled: nodes.syncEnabled }).from(nodes).where(eq(nodes.id, nodeId)).limit(1);
     const labels = [recordV4 && `A ${dnsLabel(domainName, recordV4)}`, recordV6 && `AAAA ${dnsLabel(domainName, recordV6)}`].filter(Boolean).join('、');
     const returnedEvents = [];
     const created = { nodeId, level: 'info', kind: 'dns_record_added', message: assignedBy
@@ -63,8 +75,11 @@ export async function POST(request: Request) {
 
     // 立即按机器当前地址同步一次；之后由探针上报自动保持。
     const warnings: string[] = [];
+    // 节点暂停自动同步时，附加域名和主记录一样先不同步。
+    const paused = extraDomain && !node?.syncEnabled;
+    if (paused) warnings.push('这个节点已暂停自动同步，附加域名会在重新启用后同步');
     for (const target of [{ type: 'A' as const, record: recordV4, ip: node?.ipv4 ?? null }, { type: 'AAAA' as const, record: recordV6, ip: node?.ipv6 ?? null }]) {
-      if (!target.record || !target.ip) continue;
+      if (paused || !target.record || !target.ip) continue;
       const label = dnsLabel(domainName, target.record);
       // 之前取消分享时可能在阿里云上暂停过，重新添加时一并恢复解析。
       const result = await syncAliDnsRecord(domainName, target.record, target.type, target.ip, { enable: true });

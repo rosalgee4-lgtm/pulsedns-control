@@ -1,4 +1,4 @@
-import { and, eq, gte, like } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, like, or } from 'drizzle-orm';
 import { getDb } from '@/db';
 import { ensureSchema } from '@/db/init';
 import { events, nodes } from '@/db/schema';
@@ -65,7 +65,9 @@ export async function POST(request: Request) {
       const hasDnsMapping = Boolean(snapshot.syncEnabled && snapshot.domainName && record);
 
       // 机器分享后，被分享用户的解析与节点自己的记录一起按上报的地址同步。
-      const sharedTargets = await sharedDnsTargets(db, node.id, report.type);
+      // 节点暂停自动同步时，机器主人的附加域名和主记录一起暂停；被分享用户的解析不受影响。
+      const sharedTargets = (await sharedDnsTargets(db, node.id, report.type))
+        .filter((target) => snapshot.syncEnabled || target.ownerId !== snapshot.ownerId);
       for (const target of sharedTargets) {
         const result = await syncAliDnsRecord(target.domainName, target.record, report.type, report.ip);
         if (!result.ok) {
@@ -83,6 +85,8 @@ export async function POST(request: Request) {
             ip: report.ip,
             createdAt: now,
           });
+        } else {
+          await logDnsRecovery(db, { nodeId: node.id, dnsOwnerId: target.ownerId, type: report.type, ip: report.ip, label: target.label, now });
         }
       }
 
@@ -99,6 +103,7 @@ export async function POST(request: Request) {
             type: report.type,
             ip: report.ip,
             recordLabel: record === '@' ? snapshot.domainName : `${record}.${snapshot.domainName}`,
+            shortRecord: record,
             error: result.error,
             now,
           });
@@ -118,6 +123,16 @@ export async function POST(request: Request) {
             ipType: report.type,
             ip: report.ip,
             createdAt: now,
+          });
+        } else {
+          await logDnsRecovery(db, {
+            nodeId: node.id,
+            dnsOwnerId: snapshot.ownerId,
+            type: report.type,
+            ip: report.ip,
+            label: record === '@' ? snapshot.domainName : `${record}.${snapshot.domainName}`,
+            shortRecord: record,
+            now,
           });
         }
         continue;
@@ -163,6 +178,7 @@ async function logDnsFailure(db: AppDb, input: {
   type: AddressType;
   ip: string;
   recordLabel: string;
+  shortRecord?: string;
   error: string;
   now: Date;
 }) {
@@ -172,10 +188,11 @@ async function logDnsFailure(db: AppDb, input: {
     eq(events.kind, 'dns_failed'),
     eq(events.ipType, input.type),
     eq(events.ip, input.ip),
-    like(events.message, `${messagePrefix}%`),
+    like(events.message, `${escapeLike(messagePrefix)}%`),
     gte(events.createdAt, new Date(input.now.getTime() - dnsFailureDedupeMs)),
   )).limit(1);
-  if (recent) return;
+  // 一小时内同样的失败不重复记录；但中间已经记过恢复的，再次失败要重新记录。
+  if (recent && await hasLatestDnsFailure(db, { nodeId: input.nodeId, type: input.type, label: input.recordLabel, shortRecord: input.shortRecord })) return;
   await insertReportEvent(db, {
     nodeId: input.nodeId,
     level: 'error',
@@ -186,6 +203,46 @@ async function logDnsFailure(db: AppDb, input: {
     ip: input.ip,
     createdAt: input.now,
   });
+}
+
+// 这条记录最近一次解析事件是否为失败。主记录的成功事件历史上只写主机记录（如 awsus），
+// 失败事件写完整域名，所以两种写法都要匹配；前缀后面紧跟空格，awsus 不会误配 awsus2。
+async function hasLatestDnsFailure(db: AppDb, input: { nodeId: string; type: AddressType; label: string; shortRecord?: string }) {
+  const prefixes = [input.label, ...(input.shortRecord && input.shortRecord !== input.label ? [input.shortRecord] : [])]
+    .map((name) => like(events.message, `${escapeLike(`${input.type} 记录 ${name} `)}%`));
+  const [latest] = await db.select({ kind: events.kind }).from(events).where(and(
+    eq(events.nodeId, input.nodeId),
+    eq(events.ipType, input.type),
+    inArray(events.kind, ['dns_synced', 'dns_failed']),
+    or(...prefixes),
+  )).orderBy(desc(events.createdAt), desc(events.id)).limit(1);
+  return latest?.kind === 'dns_failed';
+}
+
+// 校对结果一致且上一条是失败时补记一条恢复事件，避免早已恢复的失败长期排在最前面。
+async function logDnsRecovery(db: AppDb, input: {
+  nodeId: string;
+  dnsOwnerId: string;
+  type: AddressType;
+  ip: string;
+  label: string;
+  shortRecord?: string;
+  now: Date;
+}) {
+  if (!await hasLatestDnsFailure(db, input)) return;
+  await insertReportEvent(db, {
+    nodeId: input.nodeId,
+    kind: 'dns_synced',
+    message: `${input.type} 记录 ${input.label} 校对已恢复一致`,
+    dnsOwnerId: input.dnsOwnerId,
+    ipType: input.type,
+    ip: input.ip,
+    createdAt: input.now,
+  });
+}
+
+function escapeLike(value: string) {
+  return value.replace(/[\\%_]/g, (char) => `\\${char}`);
 }
 
 async function insertReportEvent(db: AppDb, values: typeof events.$inferInsert) {

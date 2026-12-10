@@ -8,7 +8,7 @@ PulseDNS 把原仓库的多份 VPS Shell 脚本合并为一个 Web 主控（Dock
 | --- | --- |
 | IPv4 / IPv6 多地址源回退 | 保留原来的 8 个 IPv4 源和 5 个 IPv6 源及访问顺序 |
 | 每 10 秒检测 | 保留 |
-| 首次、地址变化或每 10 分钟校准时上报 | 地址变化立即上报；未变化地址也按 TTL 周期做幂等校准，网络失败按最长 5 分钟指数退避 |
+| 首次、地址变化或每 10 分钟校准时上报 | 地址变化立即上报；未变化地址也按 TTL 周期做幂等校准（v0.9.1 起每次再加 0–89 秒随机抖动，避免多台探针固定在整点同时请求），网络失败按最长 5 分钟指数退避；上报超时 28 秒，覆盖主控对阿里云的重试 |
 | `POST {"ip","type"}` + `X-Secret-Token` | 保留；主控收到后调用阿里云 DNS |
 | `/opt/ddns-monitor/monitor.sh` + `ddns-monitor.service` | 保留 |
 | `/var/log/ddns-monitor.log` | 保留，卸载时不删除 |
@@ -58,10 +58,11 @@ PulseDNS Web 主控 /api/v1/provision
 1. 先添加阿里云账号（名称 + AccessKey ID + AccessKey Secret）。保存时调用一次 `DescribeDomains` 校验 Key 是否有效；只授权了部分域名的 RAM 用户被拒绝列出域名时，仍视为 Key 有效。
 2. 再添加主域名并选择它属于哪个账号。保存主域名、把主域名改到其他账号、更换账号 Key 时，都会用对应 Key 调用一次 `DescribeDomainRecords` 读取该域名，读不到就不保存。
 3. 添加节点时从下拉框选择主域名并填写主机记录，根记录填 `@`。
+4. 需要把更多域名指向同一台机器时，在添加节点的表单里点「＋ 添加附加域名」，或在已有节点的「修改记录」弹窗里添加：每组附加域名选一个自己的主域名，分别填 IPv4、IPv6 主机记录，至少填一个，没填的那一项不解析。附加域名和主记录一样随探针上报自动同步，换 IP 时一起更新；移除后只停止同步，不会删除阿里云上已有的记录。被分享机器的用户看不到机器主人的附加域名。
 
 AccessKey ID 与 Secret 用 `PULSEDNS_TASK_ENCRYPTION_KEY` 派生的 AES-GCM 密钥一起加密后存入数据库，只在输入时可见；之后页面和接口只显示头尾各 4 位，例如 `LTAI****x9Qk`。正在被主域名使用的账号不能删除，正在被节点使用的主域名不能删除。
 
-同一主域名与主机记录的 A、AAAA 归属分别唯一，多个启用节点不能争用同类型记录（数据库用生成列 + 唯一索引保证）。临时同步失败会由探针周期性自愈，同一记录、类型和 IP 的重复失败一小时只记一次，自动事件路径把事件表控制在约 10,000 条。
+同一主域名与主机记录的 A、AAAA 归属分别唯一，多个启用节点不能争用同类型记录（数据库用生成列 + 唯一索引保证）。调用阿里云接口遇到限流（`Throttling*`）、429/5xx 或网络瞬断、超时时，主控会重新签名后重试，最多 3 次（单次超时 8 秒，间隔约 0.5 秒和 1.5 秒）；鉴权、权限和参数类错误不重试。网络类失败会带上底层原因，例如 `fetch failed (ECONNRESET)`。临时同步失败会由探针周期性自愈，自愈后事件里会补一条「校对已恢复一致」，旧的失败不再排在最前面；同一记录、类型和 IP 的重复失败一小时只记一次，自动事件路径把事件表控制在约 10,000 条。
 
 ### RAM 子账号需要的权限
 
@@ -316,7 +317,7 @@ DELETE FROM sessions;
 界面生成的命令包含真实节点参数和当前发布摘要；下面只演示结构，不要直接执行占位符：
 
 ```bash
-wget -O '/root/aws-jp_c6in_install.sh' 'https://raw.githubusercontent.com/rosalgee4-lgtm/pulsedns-control/b607d247f6dce3168123e5928fe8ab3f8e91010b/public/install.sh' && echo 'fae1c427e2790d9b41f517c822dcc6977cd6732e849fa5d9f76c7817e4974973  /root/aws-jp_c6in_install.sh' | sha256sum -c - && chmod +x '/root/aws-jp_c6in_install.sh' && bash '/root/aws-jp_c6in_install.sh' probe '<节点参数>' 'c6in'
+wget -O '/root/aws-jp_c6in_install.sh' 'https://raw.githubusercontent.com/rosalgee4-lgtm/pulsedns-control/b2ef5cd137a5f50dc804c146389ebc5d152fd7b1/public/install.sh' && echo '340516c331268faa418be7e08540a25d56db6ad8a7b5785e38361bc600129e26  /root/aws-jp_c6in_install.sh' | sha256sum -c - && chmod +x '/root/aws-jp_c6in_install.sh' && bash '/root/aws-jp_c6in_install.sh' probe '<节点参数>' 'c6in'
 ```
 
 公共安装器会把接口返回的配置数据校验后以 `0600` 缓存为 `/root/pulsedns_<节点ID>_bootstrap.config`，并把通过 SHA-256 校验的同一固定安装器以 `0700` 缓存为 `/root/pulsedns_<节点ID>_installer.sh`；接口不会生成或返回另一份 Shell 脚本。开机启动器显式设置 `PATH`，首次执行即把自身原子复制到 `/var/lib/cloud/scripts/per-boot/`，并使用独立的 `_entrypoint.sh` 缓存，避免与安装器缓存互相覆盖。如果本次开机未完成，下次开机会再次调用；当前代次完成并成功恢复 `ddns-monitor` 后，敏感缓存与 per-boot 副本会被删除，仅清理包含本节点参数的 cloud-init 本地 user-data，不清理无关启动内容。
@@ -337,8 +338,8 @@ umask 077
 (
   tmp="$(mktemp)" &&
   trap 'rm -f "$tmp"' EXIT &&
-  curl --proto '=https' --proto-redir '=https' -fLSs https://raw.githubusercontent.com/rosalgee4-lgtm/pulsedns-control/b607d247f6dce3168123e5928fe8ab3f8e91010b/public/install.sh -o "$tmp" &&
-  printf '%s  %s\n' 'fae1c427e2790d9b41f517c822dcc6977cd6732e849fa5d9f76c7817e4974973' "$tmp" | sha256sum -c - &&
+  curl --proto '=https' --proto-redir '=https' -fLSs https://raw.githubusercontent.com/rosalgee4-lgtm/pulsedns-control/b2ef5cd137a5f50dc804c146389ebc5d152fd7b1/public/install.sh -o "$tmp" &&
+  printf '%s  %s\n' '340516c331268faa418be7e08540a25d56db6ad8a7b5785e38361bc600129e26' "$tmp" | sha256sum -c - &&
   grep -Fq '# PulseDNS / 原 DDNS 脚本兼容安装器' "$tmp" &&
   bash -n "$tmp" &&
   bash "$tmp"
@@ -406,8 +407,8 @@ HTTP 面板上的“复制下载并运行命令”和“复制开机脚本”按
 (
   tmp="$(mktemp)" &&
   trap 'rm -f "$tmp"' EXIT &&
-  curl --proto '=https' --proto-redir '=https' -fLSs https://raw.githubusercontent.com/rosalgee4-lgtm/pulsedns-control/b607d247f6dce3168123e5928fe8ab3f8e91010b/public/update.sh -o "$tmp" &&
-  printf '%s  %s\n' '455ac7fb86324559003799304de5b2d71a0e1dca495e22a2b667898e9aa40986' "$tmp" | sha256sum -c - &&
+  curl --proto '=https' --proto-redir '=https' -fLSs https://raw.githubusercontent.com/rosalgee4-lgtm/pulsedns-control/b2ef5cd137a5f50dc804c146389ebc5d152fd7b1/public/update.sh -o "$tmp" &&
+  printf '%s  %s\n' '2b1b24b2b8d5d2dd1b5285e43f974ff3a0a30c074457aa52ebc81f5dc031139d' "$tmp" | sha256sum -c - &&
   bash "$tmp"
 )
 ```

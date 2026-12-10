@@ -74,7 +74,8 @@ type SessionUser = { id: string; name: string; role: 'admin' | 'user' };
 type AdminUserRow = { id: string; username: string; role: string; nodeCount: number; createdAt: string };
 type AdminState = { multiUserEnabled: boolean; users: AdminUserRow[] };
 type InstallationCommands = { installUrl: string; connectCommand: string; startupScript: string; expiresAt: string | null; node: { id: string; name: string; region: string } };
-type CreatedNode = InstallationCommands & { instances: NyanpassRow[] };
+type CreatedNode = InstallationCommands & { instances: NyanpassRow[]; dnsRecords?: DnsRecordRow[] };
+type ExtraDnsDraft = { domainName: string; recordV4: string; recordV6: string };
 type CreatedNyanpass = { instance: NyanpassRow };
 type UpdatedNode = { node: NodeRow; events: EventRow[]; warnings: string[] };
 type UpdatedNyanpass = { instance: NyanpassRow; event: EventRow };
@@ -133,6 +134,7 @@ export default function Dashboard({ basePath, user, initialNodes, initialDomains
   const installationRequest = useRef(0);
   const [createdNyanpass, setCreatedNyanpass] = useState<CreatedNyanpass | null>(null);
   const [nodeNyanpass, setNodeNyanpass] = useState<NyanpassDraft[]>([emptyNyanpassDraft()]);
+  const [nodeExtraDns, setNodeExtraDns] = useState<ExtraDnsDraft[]>([]);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const [removingNodeId, setRemovingNodeId] = useState<string | null>(null);
@@ -260,7 +262,7 @@ export default function Dashboard({ basePath, user, initialNodes, initialDomains
     setSaving(true); setError('');
     const form = new FormData(event.currentTarget);
     try {
-      const response = await fetchWithTimeout(apiPath('/api/admin/nodes'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...Object.fromEntries(form), nyanpass: nodeNyanpass }) });
+      const response = await fetchWithTimeout(apiPath('/api/admin/nodes'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...Object.fromEntries(form), nyanpass: nodeNyanpass, extraDns: nodeExtraDns }) });
       const result = await response.json().catch(() => ({ error: '主控返回了无效响应' })) as CreatedNode & { error?: string };
       if (!response.ok) { setError(result.error ?? '创建失败'); return; }
       refreshSequence.current += 1;
@@ -269,6 +271,7 @@ export default function Dashboard({ basePath, user, initialNodes, initialDomains
       setCopyFeedback('idle');
       setStartupCopyFeedback('idle');
       setNyanpass((current) => [...result.instances, ...current]);
+      setDnsRecords((current) => [...current, ...(result.dnsRecords ?? [])]);
       setNodes((current) => [{
         id: result.node.id, ownerId: user.id, ownerName: user.name, name: result.node.name, region: result.node.region, ipv4: null, ipv6: null,
         recordV4: String(form.get('recordV4') || '') || null, recordV6: String(form.get('recordV6') || '') || null,
@@ -381,7 +384,7 @@ export default function Dashboard({ basePath, user, initialNodes, initialDomains
     setLoadingInstallationId(null);
     const resumeCreatedInstance = Boolean(showNyanpass && createdNyanpass?.instance.nodeId === node.id);
     setShowCreate(false); setShowNyanpass(false); setEditingNode(null); setEditingNyanpass(null);
-    setCreated(null); setNodeNyanpass([emptyNyanpassDraft()]);
+    setCreated(null); setNodeNyanpass([emptyNyanpassDraft()]); setNodeExtraDns([]);
     if (!resumeCreatedInstance) setCreatedNyanpass(null);
     setError(''); setEditError('');
     setAgentUpgrade({ nodeId: node.id, nodeName: node.name, command: buildAgentUpgradeCommand() });
@@ -483,6 +486,11 @@ export default function Dashboard({ basePath, user, initialNodes, initialDomains
     }
   }
 
+  function updateNodeExtraDns(index: number, field: keyof ExtraDnsDraft, value: string) {
+    setNodeExtraDns((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, [field]: value } : item));
+  }
+  // 附加域名：记录的拥有者就是机器主人（被分享用户添加或被分配的解析不算）。
+  const extraDnsRecords = dnsRecords.filter((record) => nodes.some((node) => node.id === record.nodeId && node.ownerId === record.ownerId));
   function updateNodeNyanpass(index: number, field: keyof NyanpassDraft, value: string | boolean) {
     setNodeNyanpass((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, [field]: value } : item));
   }
@@ -557,7 +565,7 @@ export default function Dashboard({ basePath, user, initialNodes, initialDomains
     installationRequest.current += 1;
     setLoadingInstallationId(null);
     if (saving) return;
-    setShowCreate(false); setCreated(null); setNodeNyanpass([emptyNyanpassDraft()]); setError(''); setCopyFeedback('idle'); setStartupCopyFeedback('idle');
+    setShowCreate(false); setCreated(null); setNodeNyanpass([emptyNyanpassDraft()]); setNodeExtraDns([]); setError(''); setCopyFeedback('idle'); setStartupCopyFeedback('idle');
   }
   function closeNyanpassModal() {
     if (saving) return;
@@ -576,7 +584,7 @@ export default function Dashboard({ basePath, user, initialNodes, initialDomains
     setLoadingInstallationId(null);
     if (saving) return;
     setShowNyanpass(false); setEditingNode(null); setEditingNyanpass(null); setAgentUpgrade(null);
-    setCreated(null); setCreatedNyanpass(null); setNodeNyanpass([emptyNyanpassDraft()]);
+    setCreated(null); setCreatedNyanpass(null); setNodeNyanpass([emptyNyanpassDraft()]); setNodeExtraDns([]);
     setError(''); setEditError(''); setCopyFeedback('idle'); setStartupCopyFeedback('idle'); setShowCreate(true);
   }
   function openNyanpassModal(nodeId = '') {
@@ -585,7 +593,7 @@ export default function Dashboard({ basePath, user, initialNodes, initialDomains
     installationRequest.current += 1;
     setLoadingInstallationId(null);
     setShowCreate(false); setEditingNode(null); setEditingNyanpass(null); setAgentUpgrade(null);
-    setCreated(null); setCreatedNyanpass(null); setNodeNyanpass([emptyNyanpassDraft()]);
+    setCreated(null); setCreatedNyanpass(null); setNodeNyanpass([emptyNyanpassDraft()]); setNodeExtraDns([]);
     setError(''); setEditError(''); setCopyFeedback('idle'); setShowNyanpass(true);
   }
   function beginNodeEdit(node: NodeRow) {
@@ -593,7 +601,7 @@ export default function Dashboard({ basePath, user, initialNodes, initialDomains
     installationRequest.current += 1;
     setLoadingInstallationId(null);
     setShowCreate(false); setShowNyanpass(false); setEditingNyanpass(null); setAgentUpgrade(null);
-    setCreated(null); setCreatedNyanpass(null); setNodeNyanpass([emptyNyanpassDraft()]);
+    setCreated(null); setCreatedNyanpass(null); setNodeNyanpass([emptyNyanpassDraft()]); setNodeExtraDns([]);
     setError(''); setCopyFeedback('idle'); setEditingNode(node); setEditError('');
   }
   function beginNyanpassEdit(instance: NyanpassRow) {
@@ -602,7 +610,7 @@ export default function Dashboard({ basePath, user, initialNodes, initialDomains
     installationRequest.current += 1;
     setLoadingInstallationId(null);
     setShowCreate(false); setShowNyanpass(false); setEditingNode(null); setAgentUpgrade(null);
-    setCreated(null); setCreatedNyanpass(null); setNodeNyanpass([emptyNyanpassDraft()]);
+    setCreated(null); setCreatedNyanpass(null); setNodeNyanpass([emptyNyanpassDraft()]); setNodeExtraDns([]);
     setError(''); setCopyFeedback('idle'); setEditingNyanpass(instance); setEditError('');
   }
   const upgradedAgentNode = agentUpgrade ? nodes.find((node) => node.id === agentUpgrade.nodeId) : null;
@@ -652,7 +660,7 @@ export default function Dashboard({ basePath, user, initialNodes, initialDomains
               {navigation.filter((item) => item.group === group).map((item) => <NavLink key={item.id} item={item} active={activeView === item.id} onSelect={setActiveView} />)}
             </div>)}
           </nav>
-          <div className="sidebar-foot"><span className="health-dot" /> 主控运行正常<small>v0.9.0 · {nodes.length} 个探针</small></div>
+          <div className="sidebar-foot"><span className="health-dot" /> 主控运行正常<small>v0.9.1 · {nodes.length} 个探针</small></div>
         </aside>
 
         <section className="workspace" inert={hasModal}>
@@ -682,8 +690,8 @@ export default function Dashboard({ basePath, user, initialNodes, initialDomains
             </section>}
   
             {activeView === 'records' && <section className="view-page" aria-label={viewTitles.records}>
-              <DnsPanel nodes={nodes.filter((node) => !node.sharedWithMe)} onCreate={openCreateModal} onEdit={beginNodeEdit} notice={nodeEditNotice} />
-              <SharedDnsPanel apiPath={apiPath} user={user} nodes={nodes} records={dnsRecords} domains={domainsOwnedBy(user.id)} onRecordsChange={setDnsRecords} onEvents={(added) => setEvents((current) => [...added, ...current].slice(0, 100))} />
+              <DnsPanel nodes={nodes.filter((node) => !node.sharedWithMe)} extras={extraDnsRecords} onCreate={openCreateModal} onEdit={beginNodeEdit} notice={nodeEditNotice} />
+              <SharedDnsPanel apiPath={apiPath} user={user} nodes={nodes} records={dnsRecords.filter((record) => !extraDnsRecords.includes(record))} domains={domainsOwnedBy(user.id)} onRecordsChange={setDnsRecords} onEvents={(added) => setEvents((current) => [...added, ...current].slice(0, 100))} />
             </section>}
   
             {activeView === 'domains' && <section className="view-page" aria-label={viewTitles.domains}>
@@ -720,6 +728,12 @@ export default function Dashboard({ basePath, user, initialNodes, initialDomains
               {!domainsOwnedBy(user.id).length && <p className="form-hint">还没有主域名，请先到「阿里云主域名」页面添加。</p>}
               <div className="form-grid"><label>IPv4 主机记录<input name="recordV4" placeholder="home 或 @" /></label><label>IPv6 主机记录<input name="recordV6" placeholder="home 或 @" /></label></div>
               <p className="form-hint">例如 home.example.com：主域名填 example.com，主机记录填 home；根域名填 @。</p>
+              <fieldset className="nyanpass-batch"><legend>附加域名（可选）</legend>{nodeExtraDns.map((extra, index) => <div className="nyanpass-draft" key={index}>
+                <div className="nyanpass-draft-head"><strong>附加域名 {index + 1}</strong><button type="button" className="inline-remove" onClick={() => setNodeExtraDns((current) => current.filter((_, itemIndex) => itemIndex !== index))}>移除</button></div>
+                <label>阿里云主域名<select required value={extra.domainName} onChange={(event) => updateNodeExtraDns(index, 'domainName', event.target.value)}><option value="">请选择主域名</option>{domainsOwnedBy(user.id).map((domain) => <option key={domain.name} value={domain.name}>{domain.name}</option>)}</select></label>
+                <div className="form-grid"><label>IPv4 主机记录<input value={extra.recordV4} onChange={(event) => updateNodeExtraDns(index, 'recordV4', event.target.value)} placeholder="留空则不解析 IPv4" autoComplete="off" spellCheck={false} /></label><label>IPv6 主机记录<input value={extra.recordV6} onChange={(event) => updateNodeExtraDns(index, 'recordV6', event.target.value)} placeholder="留空则不解析 IPv6" autoComplete="off" spellCheck={false} /></label></div>
+              </div>)}<button type="button" className="ghost-button" disabled={nodeExtraDns.length >= 10 || !domainsOwnedBy(user.id).length} onClick={() => setNodeExtraDns((current) => [...current, { domainName: '', recordV4: '', recordV6: '' }])}>＋ 添加附加域名</button>
+              <p className="form-hint">除了上面的主记录，还可以把其他主域名下的记录也指向这台机器，换 IP 时一起同步。IPv4、IPv6 主机记录至少填一个，没填的那一项不解析。</p></fieldset>
               <fieldset className="nyanpass-batch"><legend>Nyanpass 实例（可添加多个）</legend>{nodeNyanpass.map((instance, index) => <div className="nyanpass-draft" key={index}>
                 <div className="nyanpass-draft-head"><strong>实例 {index + 1}</strong>{nodeNyanpass.length > 1 && <button type="button" className="inline-remove" onClick={() => setNodeNyanpass((current) => current.filter((_, itemIndex) => itemIndex !== index))}>移除</button>}</div>
                 <label>服务名称<input required value={instance.name} onChange={(event) => updateNodeNyanpass(index, 'name', event.target.value)} placeholder="例如：tenant-a-out" /></label>
@@ -782,6 +796,7 @@ export default function Dashboard({ basePath, user, initialNodes, initialDomains
             {editError && <p className="form-error" role="alert">{editError}</p>}
             <button className="primary-button wide" disabled={saving}>{saving ? '保存中…' : '保存修改'}</button>
           </form>
+          <ExtraDnsEditor key={`extra-${editingNode.id}`} apiPath={apiPath} node={editingNode} domains={domainsOwnedBy(editingNode.ownerId)} records={extraDnsRecords.filter((record) => record.nodeId === editingNode.id)} onRecordsChange={setDnsRecords} onEvents={(added) => setEvents((current) => [...added, ...current].slice(0, 100))} />
         </section>
       </div>}
 
@@ -1180,20 +1195,85 @@ function SettingsPanel({ apiPath, user, admin, onAdminChange }: { apiPath: (path
   </>;
 }
 
-function DnsPanel({ nodes, onCreate, onEdit, notice }: { nodes: NodeRow[]; onCreate: () => void; onEdit: (node: NodeRow) => void; notice: string }) {
+function DnsPanel({ nodes, extras, onCreate, onEdit, notice }: { nodes: NodeRow[]; extras: DnsRecordRow[]; onCreate: () => void; onEdit: (node: NodeRow) => void; notice: string }) {
   return <article className="panel dns-panel">
     <div className="panel-heading"><div><h3>托管记录</h3><p>Provider：阿里云 DNS（AliDNS）</p></div><button type="button" className="text-button" onClick={onCreate}>添加记录所属节点 →</button></div>
     {notice && <p className="panel-notice" role="status">{notice}</p>}
     <div className="table-wrap">
-      {nodes.length ? <table><thead><tr><th>节点 / 主域名</th><th>A 记录</th><th>AAAA 记录</th><th>同步</th><th>操作</th></tr></thead><tbody>{nodes.map((node) => <tr key={node.id}>
+      {nodes.length ? <table><thead><tr><th>节点 / 主域名</th><th>A 记录</th><th>AAAA 记录</th><th>同步</th><th>操作</th></tr></thead><tbody>{nodes.flatMap((node) => [<tr key={node.id}>
         <td><span className="node-name"><i className={node.syncEnabled ? '' : 'warn'} />{node.name}</span><small>{node.domainName ?? '未配置主域名'}</small></td>
         <td>{node.recordV4 ? <><code>{fqdn(node.domainName, node.recordV4)}</code><small>{node.ipv4 ?? '等待 IPv4 上报'}</small></> : <span className="muted-value">未配置</span>}</td>
         <td>{node.recordV6 ? <><code>{fqdn(node.domainName, node.recordV6)}</code><small>{node.ipv6 ?? '等待 IPv6 上报'}</small></> : <span className="muted-value">未配置</span>}</td>
         <td><span className={node.syncEnabled ? 'badge online' : 'badge warning'}>{node.syncEnabled ? '自动同步' : '已暂停'}</span></td>
         <td>{node.sharedWithMe ? null : <button type="button" className="edit-link" onClick={() => onEdit(node)}>修改记录</button>}</td>
-      </tr>)}</tbody></table> : <EmptyState onCreate={onCreate} />}
+      </tr>, ...extras.filter((record) => record.nodeId === node.id).map((record) => <tr key={record.id}>
+        <td><span className="node-name">↳ 附加域名</span><small>{record.domainName}</small></td>
+        <td>{record.recordV4 ? <><code>{fqdn(record.domainName, record.recordV4)}</code><small>{node.ipv4 ?? '等待 IPv4 上报'}</small></> : <span className="muted-value">不解析</span>}</td>
+        <td>{record.recordV6 ? <><code>{fqdn(record.domainName, record.recordV6)}</code><small>{node.ipv6 ?? '等待 IPv6 上报'}</small></> : <span className="muted-value">不解析</span>}</td>
+        <td><span className={node.syncEnabled ? 'badge online' : 'badge warning'}>{node.syncEnabled ? '自动同步' : '已暂停'}</span></td>
+        <td><button type="button" className="edit-link" onClick={() => onEdit(node)}>管理附加域名</button></td>
+      </tr>)])}</tbody></table> : <EmptyState onCreate={onCreate} />}
     </div>
   </article>;
+}
+
+// 节点的附加域名：机器主人把其他主域名下的记录也指向这台机器，随机器地址一起同步。
+function ExtraDnsEditor({ apiPath, node, domains, records, onRecordsChange, onEvents }: { apiPath: (path: string) => string; node: NodeRow; domains: DomainRow[]; records: DnsRecordRow[]; onRecordsChange: (update: (current: DnsRecordRow[]) => DnsRecordRow[]) => void; onEvents: (events: EventRow[]) => void }) {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+
+  async function add(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    setSaving(true); setError(''); setNotice('');
+    try {
+      const response = await fetchWithTimeout(apiPath('/api/admin/node-dns'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nodeId: node.id, domainName: data.get('domainName'), recordV4: data.get('recordV4'), recordV6: data.get('recordV6') }) });
+      const result = await response.json().catch(() => ({ error: '主控返回了无效响应' })) as { error?: string; record?: DnsRecordRow; events?: EventRow[]; warnings?: string[] };
+      if (!response.ok || !result.record) { setError(result.error ?? '添加附加域名失败'); return; }
+      const record = result.record;
+      onRecordsChange((current) => [...current, record]);
+      onEvents(result.events ?? []);
+      setNotice(result.warnings?.length ? result.warnings.join('；') : '附加域名已添加；机器已有地址时已立即同步');
+      form.reset();
+    } catch {
+      setError('无法确认附加域名是否已添加，请刷新页面核对。');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function remove(record: DnsRecordRow) {
+    if (!window.confirm(`移除附加域名 ${[record.recordV4, record.recordV6].filter(Boolean).map((rr) => fqdn(record.domainName, rr as string)).join('、')}？\n\n面板将停止同步这条解析，阿里云上已有的记录不会自动删除。`)) return;
+    setSaving(true); setError(''); setNotice('');
+    try {
+      const response = await fetchWithTimeout(apiPath(`/api/admin/node-dns?id=${encodeURIComponent(record.id)}`), { method: 'DELETE' });
+      const result = await response.json().catch(() => ({ error: '主控返回了无效响应' })) as { error?: string; warnings?: string[] };
+      if (!response.ok) { setError(result.error ?? '移除附加域名失败'); return; }
+      onRecordsChange((current) => current.filter((item) => item.id !== record.id));
+      setNotice(result.warnings?.join('；') ?? '');
+    } catch {
+      setError('无法确认附加域名是否已移除，请刷新页面核对。');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return <fieldset className="nyanpass-batch"><legend>附加域名</legend>
+    {records.map((record) => <div className="nyanpass-draft" key={record.id}>
+      <div className="nyanpass-draft-head"><strong>{record.domainName}</strong><button type="button" className="inline-remove" disabled={saving} onClick={() => remove(record)}>移除</button></div>
+      <p className="form-hint">IPv4：{record.recordV4 ? fqdn(record.domainName, record.recordV4) : '不解析'}　IPv6：{record.recordV6 ? fqdn(record.domainName, record.recordV6) : '不解析'}</p>
+    </div>)}
+    <form className="node-form" onSubmit={add}>
+      <label>阿里云主域名<select name="domainName" required>{domains.length ? domains.map((domain) => <option key={domain.name} value={domain.name}>{domain.name}</option>) : <option value="">请先在「阿里云主域名」添加</option>}</select></label>
+      <div className="form-grid"><label>IPv4 主机记录<input name="recordV4" placeholder="留空则不解析 IPv4" autoComplete="off" spellCheck={false} /></label><label>IPv6 主机记录<input name="recordV6" placeholder="留空则不解析 IPv6" autoComplete="off" spellCheck={false} /></label></div>
+      {error && <p className="form-error" role="alert">{error}</p>}
+      {notice && <p className="panel-notice" role="status">{notice}</p>}
+      <button className="ghost-button" disabled={saving || !domains.length || records.length >= 10}>{saving ? '同步中…' : '＋ 添加附加域名'}</button>
+    </form>
+    <p className="form-hint">除主记录外，把其他主域名下的记录也指向这台机器，换 IP 时一起同步。IPv4、IPv6 主机记录至少填一个，没填的那一项不解析。最多 10 组。添加后立即生效，不需要点「保存修改」；关闭上面的「启用阿里云 DNS 自动同步」时，附加域名也一起暂停。</p>
+  </fieldset>;
 }
 
 type EventLoadMore = { canLoad: boolean; loading: boolean; error: string; onLoad: () => void };

@@ -1,7 +1,7 @@
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { affectedRows, runInTransaction, type AppDb } from '@/db';
 import { ensureSchema } from '@/db/init';
-import { agentTasks, events, nodes, nyanpassInstances } from '@/db/schema';
+import { agentTasks, events, nodeDnsRecords, nodes, nyanpassInstances } from '@/db/schema';
 import { requireApiUser, type CurrentUser } from '@/lib/auth';
 import { canAccessNode, domainUsableBy } from '@/lib/ownership';
 import { syncAliDnsRecord } from '@/lib/alidns';
@@ -20,6 +20,7 @@ import { trustedNyanpassRelease } from '@/lib/nyanpass-release';
 import { dnsOwnershipConflictMessage, findDnsOwnershipConflict, isDnsOwnershipConstraintError } from '@/lib/dns-ownership';
 import { decryptNyanpassCredential } from '@/lib/nyanpass-credential';
 import { reinstallArgs } from '@/lib/reinstall-plan';
+import { MAX_EXTRA_DNS } from '@/lib/shared-dns';
 
 export async function POST(request: Request) {
   await ensureSchema();
@@ -51,6 +52,30 @@ export async function POST(request: Request) {
   if (domainName && !validDomainName(domainName)) return Response.json({ error: '主域名格式无效，请填写 example.com 形式的域名' }, { status: 400 });
   if (recordV4 && !validDnsRr(recordV4)) return Response.json({ error: 'IPv4 主机记录格式无效' }, { status: 400 });
   if (recordV6 && !validDnsRr(recordV6)) return Response.json({ error: 'IPv6 主机记录格式无效' }, { status: 400 });
+
+  // 附加域名：除主记录外，再把其他主域名下的记录指向这台机器。IPv4 / IPv6 留空的一项不解析。
+  const extraInput = Array.isArray(body?.extraDns) ? body.extraDns as Array<Record<string, unknown> | null> : [];
+  if (extraInput.length > MAX_EXTRA_DNS) return Response.json({ error: `附加域名最多 ${MAX_EXTRA_DNS} 组` }, { status: 400 });
+  const extraDns: Array<{ id: string; domainName: string; recordV4: string | null; recordV6: string | null }> = [];
+  const takenRecords = new Set<string>();
+  if (domainName && recordV4) takenRecords.add(`A|${domainName}|${recordV4}`);
+  if (domainName && recordV6) takenRecords.add(`AAAA|${domainName}|${recordV6}`);
+  for (const [index, item] of extraInput.entries()) {
+    const label = `附加域名 ${index + 1}`;
+    const extraDomain = normalizeDomainName(item?.domainName);
+    const extraV4 = normalizeDnsRr(item?.recordV4) || null;
+    const extraV6 = normalizeDnsRr(item?.recordV6) || null;
+    if (!extraDomain || !validDomainName(extraDomain)) return Response.json({ error: `${label}：请选择主域名` }, { status: 400 });
+    if (!extraV4 && !extraV6) return Response.json({ error: `${label}：至少填写一个 IPv4 或 IPv6 主机记录` }, { status: 400 });
+    if (extraV4 && !validDnsRr(extraV4)) return Response.json({ error: `${label}：IPv4 主机记录格式无效` }, { status: 400 });
+    if (extraV6 && !validDnsRr(extraV6)) return Response.json({ error: `${label}：IPv6 主机记录格式无效` }, { status: 400 });
+    for (const key of [extraV4 && `A|${extraDomain}|${extraV4}`, extraV6 && `AAAA|${extraDomain}|${extraV6}`]) {
+      if (!key) continue;
+      if (takenRecords.has(key)) return Response.json({ error: `${label}：与这个节点的其他记录重复` }, { status: 400 });
+      takenRecords.add(key);
+    }
+    extraDns.push({ id: crypto.randomUUID(), domainName: extraDomain, recordV4: extraV4, recordV6: extraV6 });
+  }
 
   const instanceNames = new Set<string>();
   const preparedInstances: Array<{
@@ -111,11 +136,17 @@ export async function POST(request: Request) {
   if (domainName && !await domainUsableBy(db, user.id, domainName)) return Response.json({ error: `主域名 ${domainName} 不在你的「阿里云主域名」列表中，请先添加` }, { status: 400 });
   const ownershipConflict = await findDnsOwnershipConflict(db, { domainName, recordV4, recordV6 });
   if (ownershipConflict) return Response.json({ error: dnsOwnershipConflictMessage(ownershipConflict) }, { status: 409 });
+  for (const extra of extraDns) {
+    if (!await domainUsableBy(db, user.id, extra.domainName)) return Response.json({ error: `主域名 ${extra.domainName} 不在你的「阿里云主域名」列表中，请先添加` }, { status: 400 });
+    const extraConflict = await findDnsOwnershipConflict(db, extra);
+    if (extraConflict) return Response.json({ error: dnsOwnershipConflictMessage(extraConflict) }, { status: 409 });
+  }
   try {
     await runInTransaction(db, [
       db.insert(nodes).values({ id, ownerId: user.id, name, region, tokenHash, provider: 'alidns', domainName, recordV4, recordV6, nyanpassStatus: 'awaiting', provisionGeneration, bootstrapPayloadCiphertext, bootstrapDownloadTokenHash, createdAt: now, updatedAt: now }),
       ...preparedInstances.map((instance) => db.insert(nyanpassInstances).values({ id: instance.id, nodeId: id, ownerId: user.id, name: instance.name, role: instance.role, panelUrl: instance.panelUrl, status: 'bootstrap', bootstrapGeneration: provisionGeneration, optimize: instance.optimize, createdAt: now, updatedAt: now })),
       db.insert(events).values({ nodeId: id, kind: 'node_created', message: `${user.username} 创建了节点并预配 ${preparedInstances.length} 个 Nyanpass 实例`, createdAt: now }),
+      ...extraDns.map((extra) => db.insert(nodeDnsRecords).values({ ...extra, nodeId: id, ownerId: user.id, assignedBy: null, createdAt: now })),
     ]);
   } catch (error) {
     if (!isDnsOwnershipConstraintError(error)) throw error;
@@ -125,6 +156,7 @@ export async function POST(request: Request) {
 
   return Response.json({
     node: { id, name, region },
+    dnsRecords: extraDns.map((extra) => ({ ...extra, nodeId: id, nodeName: name, ownerId: user.id, ownerName: user.username, assigned: false, createdAt: now.toISOString() })),
     installUrl,
     connectCommand,
     startupScript,

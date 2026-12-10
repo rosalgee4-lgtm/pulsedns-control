@@ -26,10 +26,10 @@ export function isBbrProfile(value: unknown): value is BbrProfile {
   return typeof value === 'string' && (BBR_PROFILES as readonly string[]).includes(value);
 }
 
-export const PROBE_INSTALLER_URL = 'https://raw.githubusercontent.com/rosalgee4-lgtm/pulsedns-control/b607d247f6dce3168123e5928fe8ab3f8e91010b/public/install.sh';
-export const PROBE_INSTALLER_SHA256 = 'fae1c427e2790d9b41f517c822dcc6977cd6732e849fa5d9f76c7817e4974973';
+export const PROBE_INSTALLER_URL = 'https://raw.githubusercontent.com/rosalgee4-lgtm/pulsedns-control/b2ef5cd137a5f50dc804c146389ebc5d152fd7b1/public/install.sh';
+export const PROBE_INSTALLER_SHA256 = '340516c331268faa418be7e08540a25d56db6ad8a7b5785e38361bc600129e26';
 // 上面固定的公共安装器所安装的探针版本；远程升级以探针上报这个版本作为完成标志。
-export const PROBE_AGENT_VERSION = '0.9.0';
+export const PROBE_AGENT_VERSION = '0.9.1';
 export const MAX_CLOUD_LAUNCHER_BYTES = 15 * 1024;
 export const MAX_BOOTSTRAP_RESPONSE_BYTES = 64 * 1024;
 
