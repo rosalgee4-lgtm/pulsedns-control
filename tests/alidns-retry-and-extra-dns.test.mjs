@@ -340,10 +340,19 @@ test('pausing a node pauses its additional domains but not records of users it i
   assert.equal(lookup('ex', 'second.example').Value, '198.51.100.12', 'additional domain paused with it');
   assert.equal(lookup('guest', 'tenant.example').Value, '198.51.100.40', 'the sharee\'s own record keeps syncing');
 
-  assert.equal((await patch(true)).status, 200);
-  assert.equal((await report('198.51.100.40')).status, 200);
+  // 重新启用后立即同步附加域名，不用等探针下一次上报。
+  const resumed = await json(await patch(true));
+  assert.equal(resumed.status, 200);
+  assert.deepEqual(resumed.body.warnings, []);
+  assert.equal(lookup('jp1', 'admin.example').Value, '198.51.100.40');
   assert.equal(lookup('ex', 'second.example').Value, '198.51.100.40');
   assert.equal(lookup('whilepaused', 'second.example').Value, '198.51.100.40');
+  assert.equal(lookup('only6', 'second.example', 'AAAA').Value, '2001:db8::10');
+  assert.ok(resumed.body.events.some((event) => event.message === 'A 记录 ex.second.example 已同步'));
+  // 本来就启用的节点再保存一次，不会重复同步附加域名。
+  const calls = requests.length;
+  assert.equal((await patch(true)).status, 200);
+  assert.equal(requests.slice(calls).filter((request) => request.rr === 'ex').length, 0);
 });
 
 test('recovery matching keeps similar record names apart (apex @, jp1 vs jp10)', async () => {

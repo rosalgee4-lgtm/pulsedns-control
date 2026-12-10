@@ -20,7 +20,7 @@ import { trustedNyanpassRelease } from '@/lib/nyanpass-release';
 import { dnsOwnershipConflictMessage, findDnsOwnershipConflict, isDnsOwnershipConstraintError } from '@/lib/dns-ownership';
 import { decryptNyanpassCredential } from '@/lib/nyanpass-credential';
 import { reinstallArgs } from '@/lib/reinstall-plan';
-import { MAX_EXTRA_DNS } from '@/lib/shared-dns';
+import { MAX_EXTRA_DNS, sharedDnsTargets } from '@/lib/shared-dns';
 
 export async function POST(request: Request) {
   await ensureSchema();
@@ -429,6 +429,31 @@ export async function PATCH(request: Request) {
       };
       const [dnsEventId] = await db.insert(events).values(dnsEvent).$returningId();
       returnedEvents.push({ id: dnsEventId.id, nodeId: id, level: dnsEvent.level, kind: dnsEvent.kind, message: dnsEvent.message, createdAt: now, nodeName: name });
+    }
+  }
+
+  // 从暂停恢复为自动同步时，机器主人的附加域名也立即同步一次，不用等探针下次校对。
+  if (syncEnabled && !current.syncEnabled) {
+    for (const type of ['A', 'AAAA'] as const) {
+      const ip = (type === 'A' ? addressState?.ipv4 : addressState?.ipv6) ?? null;
+      if (!ip) continue;
+      for (const target of await sharedDnsTargets(db, id, type)) {
+        if (target.ownerId !== current.ownerId) continue;
+        const result = await syncAliDnsRecord(target.domainName, target.record, type, ip);
+        if (!result.ok) warnings.push(`${type} ${target.label} 同步失败：${result.error}`);
+        const dnsEvent = {
+          nodeId: id,
+          level: result.ok ? 'info' : 'error',
+          kind: result.ok ? 'dns_synced' : 'dns_failed',
+          message: result.ok ? `${type} 记录 ${target.label} 已同步` : `${type} 记录 ${target.label} 同步失败：${result.error}`,
+          dnsOwnerId: current.ownerId,
+          ipType: type,
+          ip,
+          createdAt: now,
+        };
+        const [dnsEventId] = await db.insert(events).values(dnsEvent).$returningId();
+        returnedEvents.push({ id: dnsEventId.id, nodeId: id, level: dnsEvent.level, kind: dnsEvent.kind, message: dnsEvent.message, createdAt: now, nodeName: name });
+      }
     }
   }
 
