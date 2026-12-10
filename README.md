@@ -149,7 +149,7 @@ git clone https://github.com/rosalgee4-lgtm/pulsedns-control.git
 ```
 
 ```bash
-git -C pulsedns-control checkout --detach d3ee0df50dd9e39bbf76237aeb542ab42b2a08e0
+git -C pulsedns-control checkout --detach f126c7ee761f7aa3a6b979eae84ae38ad807b988
 ```
 
 镜像按这个固定 commit 的源码在本机构建，基础镜像按摘要固定，依赖按 `pnpm-lock.yaml` 锁定，不会拉取其他版本的代码。
