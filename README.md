@@ -304,7 +304,7 @@ DELETE FROM sessions;
 
 ### Nyanpass 可信发布清单
 
-无人值守预配使用的 Nyanpass 安装器与三种架构二进制必须通过 SHA-256 校验，可信清单由主控注入。默认值对应当前官方发布；上游正常轮换后，可在 `.env` 设置 `PULSEDNS_NYANPASS_INSTALLER_URL`、`PULSEDNS_NYANPASS_INSTALLER_SHA256`、`PULSEDNS_NYANPASS_BINARY_BASE_URL`、`PULSEDNS_NYANPASS_BINARY_RELEASE`、`PULSEDNS_NYANPASS_BINARY_AMD64_SHA256`、`PULSEDNS_NYANPASS_BINARY_AMD64V3_SHA256`、`PULSEDNS_NYANPASS_BINARY_ARM64_SHA256`，然后执行 `docker compose up -d`。主控只接受 `https://dl.nyafw.com/download/` 官方路径、UUIDv4 发布 ID 和小写 64 位摘要；配置错误时会停止生成新节点配置，而不是绕过校验。
+从 v0.9.2 起，Nyanpass 官方安装器和二进制**不再校验 SHA-256**：上游更新安装脚本后，固定的校验值会让所有新装和换机重装失败。现在只要求从 `https://dl.nyafw.com/download/` 官方 HTTPS 地址下载，并检查脚本语法和压缩包结构。二进制仍按主控注入的发布地址下载；清单里的摘要字段只为兼容旧探针保留（仍要求是 64 位小写十六进制），新探针不再用它校验下载的文件。上游轮换二进制发布后，可在 `.env` 设置 `PULSEDNS_NYANPASS_INSTALLER_URL`、`PULSEDNS_NYANPASS_INSTALLER_SHA256`、`PULSEDNS_NYANPASS_BINARY_BASE_URL`、`PULSEDNS_NYANPASS_BINARY_RELEASE`、`PULSEDNS_NYANPASS_BINARY_AMD64_SHA256`、`PULSEDNS_NYANPASS_BINARY_AMD64V3_SHA256`、`PULSEDNS_NYANPASS_BINARY_ARM64_SHA256`，然后执行 `docker compose up -d`。主控只接受 `https://dl.nyafw.com/download/` 官方路径、UUIDv4 发布 ID 和小写 64 位摘要；配置错误时会停止生成新节点配置。
 
 ## 探针安装与菜单
 
@@ -317,7 +317,7 @@ DELETE FROM sessions;
 界面生成的命令包含真实节点参数和当前发布摘要；下面只演示结构，不要直接执行占位符：
 
 ```bash
-wget -O '/root/aws-jp_c6in_install.sh' 'https://raw.githubusercontent.com/rosalgee4-lgtm/pulsedns-control/b2ef5cd137a5f50dc804c146389ebc5d152fd7b1/public/install.sh' && echo '340516c331268faa418be7e08540a25d56db6ad8a7b5785e38361bc600129e26  /root/aws-jp_c6in_install.sh' | sha256sum -c - && chmod +x '/root/aws-jp_c6in_install.sh' && bash '/root/aws-jp_c6in_install.sh' probe '<节点参数>' 'c6in'
+wget -O '/root/aws-jp_c6in_install.sh' 'https://raw.githubusercontent.com/rosalgee4-lgtm/pulsedns-control/57209e493dcd0302bd93565a81461ff78c040c91/public/install.sh' && echo '781397b69eccd4bc82a6ab6d2cfc3bb9af4e9f6cfee3c92d04dbe1a221cf7aea  /root/aws-jp_c6in_install.sh' | sha256sum -c - && chmod +x '/root/aws-jp_c6in_install.sh' && bash '/root/aws-jp_c6in_install.sh' probe '<节点参数>' 'c6in'
 ```
 
 公共安装器会把接口返回的配置数据校验后以 `0600` 缓存为 `/root/pulsedns_<节点ID>_bootstrap.config`，并把通过 SHA-256 校验的同一固定安装器以 `0700` 缓存为 `/root/pulsedns_<节点ID>_installer.sh`；接口不会生成或返回另一份 Shell 脚本。开机启动器显式设置 `PATH`，首次执行即把自身原子复制到 `/var/lib/cloud/scripts/per-boot/`，并使用独立的 `_entrypoint.sh` 缓存，避免与安装器缓存互相覆盖。如果本次开机未完成，下次开机会再次调用；当前代次完成并成功恢复 `ddns-monitor` 后，敏感缓存与 per-boot 副本会被删除，仅清理包含本节点参数的 cloud-init 本地 user-data，不清理无关启动内容。
@@ -338,8 +338,8 @@ umask 077
 (
   tmp="$(mktemp)" &&
   trap 'rm -f "$tmp"' EXIT &&
-  curl --proto '=https' --proto-redir '=https' -fLSs https://raw.githubusercontent.com/rosalgee4-lgtm/pulsedns-control/b2ef5cd137a5f50dc804c146389ebc5d152fd7b1/public/install.sh -o "$tmp" &&
-  printf '%s  %s\n' '340516c331268faa418be7e08540a25d56db6ad8a7b5785e38361bc600129e26' "$tmp" | sha256sum -c - &&
+  curl --proto '=https' --proto-redir '=https' -fLSs https://raw.githubusercontent.com/rosalgee4-lgtm/pulsedns-control/57209e493dcd0302bd93565a81461ff78c040c91/public/install.sh -o "$tmp" &&
+  printf '%s  %s\n' '781397b69eccd4bc82a6ab6d2cfc3bb9af4e9f6cfee3c92d04dbe1a221cf7aea' "$tmp" | sha256sum -c - &&
   grep -Fq '# PulseDNS / 原 DDNS 脚本兼容安装器' "$tmp" &&
   bash -n "$tmp" &&
   bash "$tmp"
@@ -407,8 +407,8 @@ HTTP 面板上的“复制下载并运行命令”和“复制开机脚本”按
 (
   tmp="$(mktemp)" &&
   trap 'rm -f "$tmp"' EXIT &&
-  curl --proto '=https' --proto-redir '=https' -fLSs https://raw.githubusercontent.com/rosalgee4-lgtm/pulsedns-control/b2ef5cd137a5f50dc804c146389ebc5d152fd7b1/public/update.sh -o "$tmp" &&
-  printf '%s  %s\n' '2b1b24b2b8d5d2dd1b5285e43f974ff3a0a30c074457aa52ebc81f5dc031139d' "$tmp" | sha256sum -c - &&
+  curl --proto '=https' --proto-redir '=https' -fLSs https://raw.githubusercontent.com/rosalgee4-lgtm/pulsedns-control/57209e493dcd0302bd93565a81461ff78c040c91/public/update.sh -o "$tmp" &&
+  printf '%s  %s\n' 'bd6682523319a3551d236ccecc8c081bde2b43683b92b347db632c35cf7fcc46' "$tmp" | sha256sum -c - &&
   bash "$tmp"
 )
 ```
@@ -424,7 +424,7 @@ Web 中添加实例时粘贴 Nyanpass 面板生成的原始命令。程序从 `r
 - 参数中存在独立的 `-o`：出口。
 - 参数中不存在 `-o`：入口。
 
-不会根据 Token、面板 URL、IP 或端口猜测。创建探针时可一次添加多个面板/实例，命令中不含 Shell 元字符的其他官方参数（例如 `--ws-port 1145`）会原样用于首次安装。探针运行后再追加实例时，主控只下发 `serviceName`、入口/出口、HTTPS 面板地址和 Token 这些必要结构化字段（`OPTIMIZE` 固定为 0）；其他参数有无均不影响进出口登记。探针固定校验 Nyanpass 官方安装器及 amd64、amd64v3、arm64 对应二进制包的 SHA-256，再通过官方 `NO_DOWNLOAD=1` 路径安装，不执行上游未校验的二级下载脚本，也不接受任意命令或脚本地址。`OPTIMIZE=0` 会保持为空传给官方脚本，不再误触发优化；再次同步同名实例时会原子刷新 `start.sh` 中的已校验参数。
+不会根据 Token、面板 URL、IP 或端口猜测。创建探针时可一次添加多个面板/实例，命令中不含 Shell 元字符的其他官方参数（例如 `--ws-port 1145`）会原样用于首次安装。探针运行后再追加实例时，主控只下发 `serviceName`、入口/出口、HTTPS 面板地址和 Token 这些必要结构化字段（`OPTIMIZE` 固定为 0）；其他参数有无均不影响进出口登记。探针从官方 HTTPS 地址下载 Nyanpass 安装器及 amd64、amd64v3、arm64 对应二进制包（v0.9.2 起不再校验 SHA-256），再通过官方 `NO_DOWNLOAD=1` 路径安装，不执行上游的二级下载脚本，也不接受任意命令或脚本地址。`OPTIMIZE=0` 会保持为空传给官方脚本，不再误触发优化；再次同步同名实例时会原子刷新 `start.sh` 中的已校验参数。
 
 ## DDNS API
 

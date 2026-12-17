@@ -52,7 +52,7 @@ test('release scripts and documentation pin every published SHA-256', () => {
 
 test('release version agrees across runtime entrypoints', () => {
   const version = JSON.parse(text('package.json')).version;
-  assert.equal(version, '0.9.1');
+  assert.equal(version, '0.9.2');
   for (const name of ['public/install.sh', 'public/monitor.sh']) {
     assert.equal(capture(name, /^VERSION="([0-9]+\.[0-9]+\.[0-9]+)"$/m), version);
   }

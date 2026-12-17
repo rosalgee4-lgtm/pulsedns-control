@@ -660,7 +660,7 @@ export default function Dashboard({ basePath, user, initialNodes, initialDomains
               {navigation.filter((item) => item.group === group).map((item) => <NavLink key={item.id} item={item} active={activeView === item.id} onSelect={setActiveView} />)}
             </div>)}
           </nav>
-          <div className="sidebar-foot"><span className="health-dot" /> 主控运行正常<small>v0.9.1 · {nodes.length} 个探针</small></div>
+          <div className="sidebar-foot"><span className="health-dot" /> 主控运行正常<small>v0.9.2 · {nodes.length} 个探针</small></div>
         </aside>
 
         <section className="workspace" inert={hasModal}>

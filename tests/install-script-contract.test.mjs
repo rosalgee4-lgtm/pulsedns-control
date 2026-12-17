@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 const source = await readFile(new URL('../public/install.sh', import.meta.url), 'utf8');
+const monitorSource = await readFile(new URL('../public/monitor.sh', import.meta.url), 'utf8');
 const dockerfile = await readFile(new URL('../Dockerfile', import.meta.url), 'utf8');
 const readme = await readFile(new URL('../README.md', import.meta.url), 'utf8');
 
@@ -426,21 +427,25 @@ test('the Docker panel is built from a pinned commit and README deployment comma
   }
 });
 
-test('Nyanpass installation executes only pinned installer and binary payloads', () => {
+test('Nyanpass installation downloads from the official origin and does not pin SHA-256 digests', () => {
   const install = body('install_nyanpass_once');
   const installerDownload = install.indexOf('"$NYANPASS_INSTALL_URL" -o "$installer"');
-  const installerDigest = install.indexOf('"$digest" == "$NYANPASS_INSTALL_SHA256"');
+  const installerSyntax = install.indexOf('bash -n "$installer"');
   const binaryDownload = install.indexOf('"$NYANPASS_BINARY_URL" -o "$archive"');
-  const binaryDigest = install.indexOf('"$archive_digest" == "$NYANPASS_BINARY_SHA256"');
+  const archiveCheck = install.indexOf('verify_nyanpass_archive "$archive" "$extract_dir"');
   const stage = install.indexOf('stage_nyanpass_binary');
   const startScript = install.indexOf('write_nyanpass_start_script');
   const execute = install.indexOf('NO_DOWNLOAD=1 timeout --kill-after=30s');
-  assert.ok(installerDownload >= 0 && installerDownload < installerDigest);
-  assert.ok(installerDigest < binaryDownload && binaryDownload < binaryDigest);
-  assert.ok(binaryDigest < stage && stage < startScript && startScript < execute);
+  assert.ok(installerDownload >= 0 && installerDownload < installerSyntax);
+  assert.ok(installerSyntax < binaryDownload && binaryDownload < archiveCheck);
+  assert.ok(archiveCheck < stage && stage < startScript && startScript < execute);
   assert.match(install, /OPTIMIZE="\$optimize_env"/);
   assert.match(source, /validate_nyanpass_release_manifest\(\)/);
   assert.match(source, /PULSEDNS_NYANPASS_INSTALLER_SHA256/);
+  // 上游更新安装器后固定校验值会让所有安装失败，所以不再比较 SHA-256。
+  assert.doesNotMatch(install, /sha256sum|NYANPASS_INSTALL_SHA256|NYANPASS_BINARY_SHA256/);
+  assert.doesNotMatch(monitorSource.slice(monitorSource.indexOf('nyanpass-remote.XXXXXX.sh')), /sha256sum[^\n]*NYANPASS_(INSTALL|BINARY)_SHA256/);
+  assert.match(source, /\[\[ "\$NYANPASS_INSTALL_URL" == "https:\/\/dl\.nyafw\.com\/download\/nyanpass-install\.sh" \]\]/);
 });
 
 test('the nyp BBR profile leaves /etc/sysctl.conf alone and installs Nyanpass with OPTIMIZE=1', () => {
