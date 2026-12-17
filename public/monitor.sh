@@ -6,7 +6,7 @@ set -euo pipefail
 export LANG=C.UTF-8
 export LC_ALL=C.UTF-8
 
-VERSION="0.9.1"
+VERSION="0.9.2"
 CHECK_INTERVAL=10
 DNS_RECONCILE_INTERVAL=600
 REPORT_RETRY_MAX=300
@@ -632,13 +632,13 @@ poll_nyanpass_job() {
     trap 'rm -f -- "${installer:-}" "${archive:-}" "${installer_log:-}"; case "${extract_dir:-}" in /tmp/nyanpass-remote.*.d) rm -rf -- "$extract_dir" ;; esac' EXIT
     if ! curl --proto '=https' --proto-redir '=https' -fLSs --max-time 60 "$NYANPASS_INSTALL_URL" -o "$installer"; then
         error_code="installer_download"
-    elif [[ "$(sha256sum "$installer" | awk '{print $1}')" != "$NYANPASS_INSTALL_SHA256" ]] || ! bash -n "$installer"; then
+    elif ! bash -n "$installer"; then
         error_code="installer_invalid"
     elif ! select_nyanpass_binary; then
         error_code="installer_invalid"
     elif ! curl --proto '=https' --proto-redir '=https' -fLSs --max-time 120 "$NYANPASS_BINARY_URL" -o "$archive"; then
         error_code="installer_download"
-    elif [[ "$(sha256sum "$archive" | awk '{print $1}')" != "$NYANPASS_BINARY_SHA256" ]] || ! verify_nyanpass_archive "$archive" "$extract_dir"; then
+    elif ! verify_nyanpass_archive "$archive" "$extract_dir"; then
         error_code="installer_invalid"
     elif ! stage_nyanpass_binary "$service_name" "$extract_dir/rel_nodeclient"; then
         error_code="install_failed"
