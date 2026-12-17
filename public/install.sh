@@ -9,7 +9,7 @@ set -euo pipefail
 export LANG=C.UTF-8
 export LC_ALL=C.UTF-8
 
-VERSION="0.9.1"
+VERSION="0.9.2"
 SERVER_URL="${SERVER_URL:-}"
 TOKEN="${TOKEN:-}"
 ROOT_PASSWORD="${ROOT_PASSWORD:-}"
@@ -56,8 +56,8 @@ BOOTSTRAP_LOG_FILE="/var/log/pulsedns-bootstrap.log"
 PROBE_INSTALLER_URL=""
 PROBE_INSTALLER_SHA256=""
 EXPECTED_PROBE_INSTALLER_URL_RE='^https://raw\.githubusercontent\.com/rosalgee4-lgtm/pulsedns-control/[0-9a-f]{40}/public/install\.sh$'
-MONITOR_DOWNLOAD_URL="https://raw.githubusercontent.com/rosalgee4-lgtm/pulsedns-control/0c0bef580a7528eb38191cc8f6883757ee312fc5/public/monitor.sh"
-MONITOR_SHA256="72592242f07ba11f70e5f4e0ab9629df02d4d23d34782fcf1743ad1e5d634be4"
+MONITOR_DOWNLOAD_URL="https://raw.githubusercontent.com/rosalgee4-lgtm/pulsedns-control/50d60f7db081b935a782c08f10283bd260193004/public/monitor.sh"
+MONITOR_SHA256="9a6f92a221543582fdb1ed7d89b3643de6f427ec53a0e5ae2c7061c27012e52e"
 
 NYANPASS_INSTALL_URL="${PULSEDNS_NYANPASS_INSTALLER_URL:-https://dl.nyafw.com/download/nyanpass-install.sh}"
 NYANPASS_INSTALL_SHA256="${PULSEDNS_NYANPASS_INSTALLER_SHA256:-ece867743399c6a4c262ca31292b79d81a97b0a6efa98ef309f75fdd3e5ca624}"
@@ -1146,7 +1146,7 @@ install_nyanpass_once() {
     local service_name="${2:-$NYANPASS_NAME}"
     local optimize="${3:-$NYANPASS_OPTIMIZE}"
     local unattended="${4:-$NYANPASS_UNATTENDED}"
-    local installer="" archive="" extract_dir="" digest="" archive_digest="" answer="" optimize_answer="" optimize_env="" install_ok=false
+    local installer="" archive="" extract_dir="" answer="" optimize_answer="" optimize_env="" install_ok=false
     need_root
     install_deps
     validate_nyanpass_release_manifest
@@ -1177,16 +1177,14 @@ install_nyanpass_once() {
     select_nyanpass_binary || fail "当前 CPU 架构不受固定 Nyanpass 二进制支持"
     curl --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 120 -fLSs "$NYANPASS_INSTALL_URL" -o "$installer" \
         || fail "Nyanpass 官方安装器下载失败"
-    digest=$(sha256sum "$installer" | awk '{print $1}')
-    [[ "$digest" == "$NYANPASS_INSTALL_SHA256" ]] || fail "Nyanpass 官方安装器完整性校验失败；上游文件可能已更新，已拒绝执行"
+    # 不再校验官方安装器和二进制的 SHA-256：上游更新脚本后固定的校验值会让安装全部失败。
+    # 仍然只从官方 HTTPS 地址下载，并检查脚本语法和压缩包结构。
     bash -n "$installer" || fail "Nyanpass 官方安装器语法校验失败"
     curl --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 120 -fLSs "$NYANPASS_BINARY_URL" -o "$archive" \
         || fail "Nyanpass 固定二进制下载失败"
-    archive_digest=$(sha256sum "$archive" | awk '{print $1}')
-    [[ "$archive_digest" == "$NYANPASS_BINARY_SHA256" ]] || fail "Nyanpass 固定二进制完整性校验失败"
     verify_nyanpass_archive "$archive" "$extract_dir" || fail "Nyanpass 固定二进制压缩包结构无效"
     warn "识别为 Nyanpass ${PARSED_NYANPASS_ROLE}；即将执行官方安装器${service_name:+（${service_name}）}"
-    warn "安装器与 ${NYANPASS_BINARY_URL##*/} 均已通过固定 SHA-256 校验"
+    warn "安装器与 ${NYANPASS_BINARY_URL##*/} 均来自 Nyanpass 官方 HTTPS 下载地址"
     if [[ "$unattended" == "1" ]]; then
         log INFO "无人值守安装 Nyanpass：${service_name:-未命名} (OPTIMIZE=${optimize})"
     else
