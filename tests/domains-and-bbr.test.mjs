@@ -8,7 +8,7 @@ const { database, adminCookie } = await setupTestApp('domains');
 const { GET: listDomains, POST: addDomain, DELETE: deleteDomain } = await import('../app/api/admin/domains/route.ts');
 const { POST: addAccount } = await import('../app/api/admin/aliyun-accounts/route.ts');
 const { POST: nodesPost, PATCH: nodesPatch } = await import('../app/api/admin/nodes/route.ts');
-const { decryptBootstrapPayload } = await import('../lib/bootstrap-payload.ts');
+const { decryptBootstrapPayload, encryptBootstrapPayload } = await import('../lib/bootstrap-payload.ts');
 
 const url = 'https://panel.test/api/admin/x';
 const ny = (flags) => `bash <(curl -fLSs https://dl.nyafw.com/download/nyanpass-install.sh) rel_nodeclient "${flags}"`;
@@ -70,11 +70,16 @@ test('BBR profile is chosen per node, defaults to c6in, and OPTIMIZE is always o
   assert.equal(again.startupScript, c5in.startupScript);
   assert.equal(again.connectCommand, c5in.connectCommand);
 
-  const nyp = await (await createNode({ name: 'nyp-node', recordV4: '', bbrProfile: 'nyp' })).json();
-  assert.match(nyp.connectCommand, /^wget -O '\/root\/nyp-node_nyp_install\.sh' .* probe '[^']+' 'nyp'$/);
-  assert.match(nyp.startupScript, /^bbr_profile='nyp'$/m);
-  const [nypRow] = await database.query('SELECT bootstrap_payload_ciphertext AS ciphertext FROM nodes WHERE id = ?', [nyp.node.id]);
-  assert.equal((await decryptBootstrapPayload(nypRow.ciphertext, { nodeId: nyp.node.id, generation: 1 })).bbrProfile, 'nyp');
+  // nyp 选项已下线：新建不再接受；已有节点保存的安装配置仍能读出同一条命令。
+  assert.equal((await createNode({ name: 'nyp-node', recordV4: '', bbrProfile: 'nyp' })).status, 400);
+  const legacy = await (await createNode({ name: 'legacy-nyp', recordV4: '' })).json();
+  const [legacyRow] = await database.query('SELECT bootstrap_payload_ciphertext AS ciphertext FROM nodes WHERE id = ?', [legacy.node.id]);
+  const legacyContext = { nodeId: legacy.node.id, generation: 1 };
+  const legacyPayload = await decryptBootstrapPayload(legacyRow.ciphertext, legacyContext);
+  await database.query('UPDATE nodes SET bootstrap_payload_ciphertext = ? WHERE id = ?', [await encryptBootstrapPayload({ ...legacyPayload, bbrProfile: 'nyp' }, legacyContext), legacy.node.id]);
+  const legacyAgain = await (await nodesPost(api(url, 'POST', { action: 'installation', id: legacy.node.id }, adminCookie))).json();
+  assert.match(legacyAgain.connectCommand, /^wget -O '\/root\/legacy-nyp_nyp_install\.sh' .* probe '[^']+' 'nyp'$/);
+  assert.match(legacyAgain.startupScript, /^bbr_profile='nyp'$/m);
 
   const none = await (await createNode({ name: 'plain-node', recordV4: '', bbrProfile: 'none' })).json();
   assert.match(none.connectCommand, /^wget -O '\/root\/plain-node_none_install\.sh' .* probe '[^']+' 'none'$/);

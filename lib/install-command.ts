@@ -17,10 +17,16 @@ type NodeBootstrapConfigInput = {
 };
 
 // 整机 BBR/sysctl 配置：c6in = 10MB 缓冲（原默认），c5in = 50MB 缓冲；
-// nyp = 面板不写 sysctl，改用 Nyanpass 官方安装器的系统参数优化（OPTIMIZE=1）；none = 不做任何优化。
+// none = 不做任何优化。nyp 是已下线的旧选项（Nyanpass 官方安装器删除了系统参数优化，选它实际不会优化）：
+// 只为已有节点保存的安装配置保留识别，新建和补存不再接受。
 export const BBR_PROFILES = ['c6in', 'c5in', 'nyp', 'none'] as const;
 export type BbrProfile = (typeof BBR_PROFILES)[number];
 export const DEFAULT_BBR_PROFILE: BbrProfile = 'c6in';
+
+// 新建节点、补存安装命令时允许选择的配置。
+export function isSelectableBbrProfile(value: unknown): value is BbrProfile {
+  return isBbrProfile(value) && value !== 'nyp';
+}
 
 export function isBbrProfile(value: unknown): value is BbrProfile {
   return typeof value === 'string' && (BBR_PROFILES as readonly string[]).includes(value);

@@ -41,7 +41,7 @@ test('node creation returns both a download-run command and a boot-resilient lau
   assert.match(post, /TextEncoder\(\)\.encode\(bootstrapConfig\)\.byteLength > MAX_BOOTSTRAP_RESPONSE_BYTES/);
   assert.match(post, /const connectCommand = buildNodeConnectCommand\(installUrl, bbrProfile, name\)/);
   assert.match(post, /const startupScript = buildNodeStartupLauncher\(id, installUrl, provisionGeneration, bbrProfile\)/);
-  assert.match(post, /if \(!isBbrProfile\(bbrProfile\)\)/);
+  assert.match(post, /if \(!isSelectableBbrProfile\(bbrProfile\)\)/);
   assert.match(post, /encryptBootstrapPayload\([\s\S]*bbrProfile,[\s\S]*instances/);
   assert.match(post, /domainUsableBy\(db, user\.id, domainName\)/);
   assert.match(successResponse, /\n\s*installUrl,/);

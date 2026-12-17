@@ -5,7 +5,7 @@ import { agentTasks, events, nodeDnsRecords, nodes, nyanpassInstances } from '@/
 import { requireApiUser, type CurrentUser } from '@/lib/auth';
 import { canAccessNode, domainUsableBy } from '@/lib/ownership';
 import { syncAliDnsRecord } from '@/lib/alidns';
-import { buildNodeBootstrapConfig, buildNodeConnectCommand, DEFAULT_BBR_PROFILE, isBbrProfile, MAX_BOOTSTRAP_RESPONSE_BYTES, MAX_CLOUD_LAUNCHER_BYTES, PROBE_AGENT_VERSION } from '@/lib/install-command';
+import { buildNodeBootstrapConfig, buildNodeConnectCommand, DEFAULT_BBR_PROFILE, isSelectableBbrProfile, MAX_BOOTSTRAP_RESPONSE_BYTES, MAX_CLOUD_LAUNCHER_BYTES, PROBE_AGENT_VERSION } from '@/lib/install-command';
 import { settleAgentUpgrades, supportsRemoteUpgrade, upgradeAvailable } from '@/lib/agent-upgrade';
 import { parseNyanpassArgs, parseOfficialNyanpassCommand, validNyanpassServiceName } from '@/lib/nyanpass-command';
 import { publicOrigin } from '@/lib/public-origin';
@@ -35,7 +35,7 @@ export async function POST(request: Request) {
   const name = cleanText(body?.name, 60);
   const region = 'unknown';
   const bbrProfile = body?.bbrProfile === undefined || body?.bbrProfile === '' ? DEFAULT_BBR_PROFILE : body.bbrProfile;
-  if (!isBbrProfile(bbrProfile)) return Response.json({ error: 'BBR 优化只能选择 c5in、c6in、nyp 或不优化' }, { status: 400 });
+  if (!isSelectableBbrProfile(bbrProfile)) return Response.json({ error: 'BBR 优化只能选择 c5in、c6in 或不优化' }, { status: 400 });
   const domainName = normalizeDomainName(body?.domainName) || null;
   const recordV4 = normalizeDnsRr(body?.recordV4) || null;
   const recordV6 = normalizeDnsRr(body?.recordV6) || null;
@@ -92,7 +92,7 @@ export async function POST(request: Request) {
     const parsed = parseOfficialNyanpassCommand(entry.command);
     if (!parsed.ok) return Response.json({ error: `${instanceName}：${parsed.error}` }, { status: 400 });
     instanceNames.add(instanceName);
-    // 实例本身的 OPTIMIZE 一律为 0；选 nyp BBR 优化时由安装器在开机安装中统一开启。
+    // 实例本身的 OPTIMIZE 一律为 0。
     preparedInstances.push({ id: crypto.randomUUID(), name: instanceName, args: parsed.args, panelUrl: parsed.panelUrl, role: parsed.role, optimize: false });
   }
 
@@ -255,7 +255,7 @@ async function restoreInstallation(request: Request, db: AppDb, user: CurrentUse
   const rootPassword = typeof body.rootPassword === 'string' ? body.rootPassword : '';
   const bbrProfile = body.bbrProfile === undefined || body.bbrProfile === '' ? DEFAULT_BBR_PROFILE : body.bbrProfile;
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)) return Response.json({ error: '节点 ID 无效' }, { status: 400 });
-  if (!isBbrProfile(bbrProfile)) return Response.json({ error: 'BBR 优化只能选择 c5in、c6in、nyp 或不优化' }, { status: 400 });
+  if (!isSelectableBbrProfile(bbrProfile)) return Response.json({ error: 'BBR 优化只能选择 c5in、c6in 或不优化' }, { status: 400 });
   if (!/^pd_[a-f0-9]{64}$/.test(agentToken)) return Response.json({ error: '探针令牌格式无效：应为 pd_ 开头加 64 位十六进制字符' }, { status: 400 });
   if (rootPassword.length < 8 || rootPassword.length > 128 || /[\x00-\x1f\x7f]/.test(rootPassword)) {
     return Response.json({ error: 'root 密码必须为 8-128 个字符，且不能包含控制字符' }, { status: 400 });
