@@ -6,7 +6,7 @@ set -euo pipefail
 export LANG=C.UTF-8
 export LC_ALL=C.UTF-8
 
-VERSION="0.9.2"
+VERSION="0.9.3"
 CHECK_INTERVAL=10
 DNS_RECONCILE_INTERVAL=600
 REPORT_RETRY_MAX=300
@@ -22,14 +22,15 @@ AGENT_UPGRADE_DIR="/var/lib/ddns-monitor/agent-upgrade"
 # 远程升级只接受本仓库固定 commit 的公共安装器，并且必须与主控给出的 SHA-256 一致。
 EXPECTED_PROBE_INSTALLER_URL_RE='^https://raw\.githubusercontent\.com/rosalgee4-lgtm/pulsedns-control/[0-9a-f]{40}/public/install\.sh$'
 NYANPASS_INSTALL_URL="https://dl.nyafw.com/download/nyanpass-install.sh"
-NYANPASS_INSTALL_SHA256="ece867743399c6a4c262ca31292b79d81a97b0a6efa98ef309f75fdd3e5ca624"
-NYANPASS_BINARY_BASE_URL="https://dl.nyafw.com/download/zf-nc20260412"
-NYANPASS_BINARY_RELEASE="0e6b2dce-7547-4b51-ab4f-36a45b92649a"
-NYANPASS_BINARY_AMD64_SHA256="dcd751c7cb6efbe4c28fe35e026b312e01935a7dc81cb5a37386d67c2539da95"
-NYANPASS_BINARY_AMD64V3_SHA256="46b6c894a37b606888f491c6273a6a1d0cec4a176e7760c4ffb9b3c89c921a24"
-NYANPASS_BINARY_ARM64_SHA256="06a97fb08e5e3579e3b8e92e5c6d17a60edee6c6c77fb0274d35cf378898b365"
+NYANPASS_INSTALL_SHA256="1e1bf1708bd1f1b1d46e778a3f88d8858202fac9103c2af05961f6b478e1aef2"
+NYANPASS_BINARY_BASE_URL="https://dl.nyafw.com/download/zf-nc20261217"
+NYANPASS_BINARY_RELEASE="28a531cb-09de-48f4-bd3e-a973daa23559"
+NYANPASS_BINARY_AMD64_SHA256="48aad7dcc420614e611c7e60e46b813f956242c971bec7444b40b6e9af15b841"
+NYANPASS_BINARY_AMD64V3_SHA256="e75bf0ab886872cb9bd5d1db76b872f7e23264582db2e4383f1f67471e960563"
+NYANPASS_BINARY_ARM64_SHA256="588692357053a753bb4b9ba00ac1ba4bcfacee2d5cdcb656fc1e9babf93f912e"
 NYANPASS_BINARY_URL=""
-NYANPASS_BINARY_SHA256=""
+NYANPASS_ARCH=""
+NYANPASS_DOWNLOAD_ERROR=""
 NYANPASS_TIMEOUT=600
 SERVER_URL=""
 TOKEN=""
@@ -104,11 +105,40 @@ select_nyanpass_binary() {
         *) return 1 ;;
     esac
     NYANPASS_BINARY_URL="${NYANPASS_BINARY_BASE_URL}/rel_nodeclient_linux_${arch}-${NYANPASS_BINARY_RELEASE}.zip"
-    case "$arch" in
-        amd64) NYANPASS_BINARY_SHA256="$NYANPASS_BINARY_AMD64_SHA256" ;;
-        amd64v3) NYANPASS_BINARY_SHA256="$NYANPASS_BINARY_AMD64V3_SHA256" ;;
-        arm64) NYANPASS_BINARY_SHA256="$NYANPASS_BINARY_ARM64_SHA256" ;;
-    esac
+    NYANPASS_ARCH="$arch"
+}
+
+# 官方最新版的下载路径由 rel_nodeclient_linux_<架构>.txt 给出，与官方安装器的取法相同。
+latest_nyanpass_binary_url() {
+    local listing="" pattern="^([A-Za-z0-9_-][A-Za-z0-9._-]*/)*rel_nodeclient_linux_${NYANPASS_ARCH}(-[A-Za-z0-9._-]+)?\.zip$"
+    listing=$(curl --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 20 --retry 2 -fLSs \
+        "https://dl.nyafw.com/download/rel_nodeclient_linux_${NYANPASS_ARCH}.txt") || return 1
+    listing="${listing//$'\r'/}"
+    [[ ${#listing} -le 200 && "$listing" =~ $pattern ]] || return 1
+    printf '%s' "https://dl.nyafw.com/download/${listing}"
+}
+
+# 优先安装官方最新版；最新版查询、下载或解压失败时，退回主控记录的备用版本。
+download_nyanpass_binary() {
+    local archive="$1" extract_dir="$2" latest="" url=""
+    NYANPASS_DOWNLOAD_ERROR="installer_download"
+    latest=$(latest_nyanpass_binary_url 2>/dev/null) || latest=""
+    [[ -n "$latest" ]] || log WARN "无法获取 Nyanpass 官方最新版地址，改用备用版本"
+    for url in "$latest" "$NYANPASS_BINARY_URL"; do
+        [[ -n "$url" ]] || continue
+        rm -f -- "$extract_dir/rel_nodeclient"
+        if ! curl --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 120 -fLSs "$url" -o "$archive"; then
+            log WARN "Nyanpass 二进制下载失败：${url##*/}"
+        elif ! verify_nyanpass_archive "$archive" "$extract_dir"; then
+            NYANPASS_DOWNLOAD_ERROR="installer_invalid"
+            log WARN "Nyanpass 二进制压缩包无效：${url##*/}"
+        else
+            NYANPASS_BINARY_URL="$url"
+            log INFO "使用 Nyanpass 二进制：${url#https://dl.nyafw.com/download/}"
+            return 0
+        fi
+    done
+    return 1
 }
 
 verify_nyanpass_archive() {
@@ -534,16 +564,43 @@ validate_nyanpass_release_manifest() {
     done
 }
 
+# 本机 Nyanpass 服务的运行状态，随任务轮询上报：v1;名称=状态;名称=状态。
+# 启动不满 20 秒算 starting，反复崩溃重启的服务不会被当成正常运行。
+# 查询失败时返回非零并且不上报，主控保持原来的状态。
+nyanpass_service_states() {
+    local target="" name="" properties="" entered="" uptime_us="" state="" result="v1"
+    uptime_us=$(awk '{printf "%.0f", $1 * 1000000}' /proc/uptime) || return 1
+    for target in /opt/*/rel_nodeclient; do
+        [[ -f "$target" ]] || continue
+        name="${target%/rel_nodeclient}"
+        name="${name##*/}"
+        valid_nyanpass_service_name "$name" || continue
+        properties=$(systemctl show "$name.service" -p ActiveState -p ActiveEnterTimestampMonotonic) || return 1
+        state="stopped"
+        if printf '%s\n' "$properties" | grep -Fqx 'ActiveState=active'; then
+            entered=$(printf '%s\n' "$properties" | sed -n 's/^ActiveEnterTimestampMonotonic=//p')
+            [[ "$entered" =~ ^[0-9]+$ ]] || return 1
+            state="starting"
+            ((uptime_us - entered < 20000000)) || state="running"
+        fi
+        result="${result};${name}=${state}"
+    done
+    [[ ${#result} -le 3000 ]] || return 1
+    printf '%s' "$result"
+}
+
 poll_nyanpass_job() {
     local response="" status="" job_id="" action="" revision="" lease_token="" instance_id=""
     local service_name="" role="" panel_url="" client_token="" optimize="" optimize_env="" args="" installer="" archive="" extract_dir="" installer_log="" error_code="" install_status=1
     local release_installer_url="" release_installer_sha256="" release_binary_base_url="" release_binary_id=""
-    local release_amd64_sha256="" release_amd64v3_sha256="" release_arm64_sha256=""
+    local release_amd64_sha256="" release_amd64v3_sha256="" release_arm64_sha256="" services=""
     retry_provision_outcome
     recover_local_task_state
     retry_pending_acks
+    services=$(nyanpass_service_states 2>/dev/null) || services=""
     response=$(curl -sS --connect-timeout 5 --max-time 20 "${SERVER_URL}/api/v1/tasks" \
-        -H "X-Secret-Token: $TOKEN" -H "X-Agent-Version: $VERSION" 2>/dev/null || true)
+        -H "X-Secret-Token: $TOKEN" -H "X-Agent-Version: $VERSION" \
+        ${services:+-H "X-Nyanpass-Services: $services"} 2>/dev/null || true)
     status=$(printf '%s' "$response" | jq -r '.status // empty' 2>/dev/null || true)
     [[ "$status" == "job" ]] || return 0
     if printf '%s' "$response" | jq -e '.protocol == 1 and .job.action == "agent_upgrade_v1"' >/dev/null 2>&1; then
@@ -636,10 +693,8 @@ poll_nyanpass_job() {
         error_code="installer_invalid"
     elif ! select_nyanpass_binary; then
         error_code="installer_invalid"
-    elif ! curl --proto '=https' --proto-redir '=https' -fLSs --max-time 120 "$NYANPASS_BINARY_URL" -o "$archive"; then
-        error_code="installer_download"
-    elif ! verify_nyanpass_archive "$archive" "$extract_dir"; then
-        error_code="installer_invalid"
+    elif ! download_nyanpass_binary "$archive" "$extract_dir"; then
+        error_code="$NYANPASS_DOWNLOAD_ERROR"
     elif ! stage_nyanpass_binary "$service_name" "$extract_dir/rel_nodeclient"; then
         error_code="install_failed"
     else
