@@ -19,6 +19,7 @@ export function nodeResponse(node: typeof nodes.$inferSelect) {
     provisionLastCompletedStep: node.provisionLastCompletedStep,
     lastSeenAt: node.lastSeenAt?.toISOString() ?? null,
     lastTaskPollAt: node.lastTaskPollAt?.toISOString() ?? null,
+    offlineSince: node.offlineSince?.toISOString() ?? null,
     agentUpgradeStatus: node.agentUpgradeStatus,
     agentUpgradeTargetVersion: node.agentUpgradeTargetVersion,
     createdAt: node.createdAt.toISOString(),

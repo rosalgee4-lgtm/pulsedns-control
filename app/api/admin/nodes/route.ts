@@ -20,7 +20,7 @@ import { trustedNyanpassRelease } from '@/lib/nyanpass-release';
 import { dnsOwnershipConflictMessage, findDnsOwnershipConflict, isDnsOwnershipConstraintError } from '@/lib/dns-ownership';
 import { decryptNyanpassCredential } from '@/lib/nyanpass-credential';
 import { reinstallArgs } from '@/lib/reinstall-plan';
-import { MAX_EXTRA_DNS, sharedDnsTargets } from '@/lib/shared-dns';
+import { dnsLabel, MAX_EXTRA_DNS, sharedDnsTargets } from '@/lib/shared-dns';
 
 export async function POST(request: Request) {
   await ensureSchema();
@@ -421,7 +421,7 @@ export async function PATCH(request: Request) {
         nodeId: id,
         level: result.ok ? 'info' : 'error',
         kind: result.ok ? 'dns_synced' : 'dns_failed',
-        message: result.ok ? `${target.type} 记录 ${target.record} 已按修改后的配置同步` : `${target.type} 同步失败：${result.error}`,
+        message: result.ok ? `${target.type} 记录 ${target.record} 已按修改后的配置同步` : `${target.type} 记录 ${dnsLabel(domainName, target.record)} 同步失败：${result.error}`,
         dnsOwnerId: current.ownerId,
         ipType: target.type,
         ip: target.ip,

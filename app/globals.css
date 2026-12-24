@@ -124,6 +124,7 @@ td small { display:block; margin-top:2px; color:var(--muted); font-size:12px; }
 .node-name { display:flex; align-items:center; gap:7px; color:var(--link); font-size:13px; font-weight:700; }
 .node-name i { width:8px; height:8px; flex:none; background:var(--ok); border-radius:50%; }
 .node-name i.warn { background:#8c8c94; }
+.node-name i.off { background:var(--error); }
 code { display:block; color:#0b4f8a; font-family:var(--font-geist-mono),monospace; font-size:12px; line-height:1.7; }
 td code { width:max-content; max-width:100%; margin:1px 0; padding:0 6px; overflow-wrap:anywhere; background:#eef6ff; border-radius:5px; }
 td code + code { color:#14594b; background:#eaf8f5; }
@@ -260,6 +261,7 @@ td code + code { color:#14594b; background:#eaf8f5; }
 .load-more { display:flex; flex-direction:column; align-items:center; gap:6px; padding:12px 0 4px; }
 .load-more p { margin:0; color:var(--muted); font-size:12px; }
 .share-badge { margin-left:6px; padding:0 6px; border-radius:999px; background:#e8f2fb; color:var(--link); font-size:11px; font-weight:700; line-height:18px; }
+.share-badge.offline-badge { background:#fdecec; color:var(--error); }
 .share-list { display:flex; flex-direction:column; gap:6px; margin:4px 0 12px; }
 .share-row { display:flex; align-items:center; justify-content:space-between; padding:6px 10px; border:1px solid var(--line-soft); border-radius:6px; }
 .grouped-table .machine-row td { background:#f4f6f9; border-top:1px solid var(--line-soft); }

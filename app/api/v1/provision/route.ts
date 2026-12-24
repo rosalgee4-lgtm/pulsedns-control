@@ -193,7 +193,7 @@ async function finishProvision(
   const [transitioned] = await runInTransaction(db, [
     db.update(nodes).set({
       nyanpassStatus: targetStatus,
-      provisionLeaseExpiresAt: null,
+      // 租约时间保留：安装结束后它仍是机器最后一次心跳的依据（lib/node-presence.ts）。
       // 安装成功后保留加密配置和下载凭据，供 Spot 替换后的新机器重复使用。
       ...(lastCompletedStep ? { provisionLastCompletedStep: lastCompletedStep } : {}),
       agentVersion,

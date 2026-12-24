@@ -7,7 +7,7 @@ import { acquireNodeOperationLock, releaseNodeOperationLock } from '@/lib/node-o
 import { bearerToken, sha256 } from '@/lib/security';
 import { cleanText, validIPv4, validIPv6 } from '@/lib/validation';
 import { pruneEventsAfterInsert } from '@/lib/event-retention';
-import { sharedDnsTargets } from '@/lib/shared-dns';
+import { dnsLabel, sharedDnsTargets } from '@/lib/shared-dns';
 
 type AddressType = 'A' | 'AAAA';
 type ReportBody = {
@@ -78,7 +78,7 @@ export async function POST(request: Request) {
         if (previous !== report.ip || !('unchanged' in result)) {
           await insertReportEvent(db, {
             nodeId: node.id,
-            kind: 'dns_synced',
+            kind: await dnsSuccessKind(db, { nodeId: node.id, type: report.type, label: target.label }),
             message: previous === report.ip ? `${report.type} 记录 ${target.label} 已重新校准` : `${report.type} 记录 ${target.label} 已同步`,
             dnsOwnerId: target.ownerId,
             ipType: report.type,
@@ -95,14 +95,14 @@ export async function POST(request: Request) {
       if (hasDnsMapping && snapshot.domainName && record) {
         const result = await syncAliDnsRecord(snapshot.domainName, record, report.type, report.ip);
         if (!result.ok) {
-          if (previous !== report.ip) await updateReportedIp(db, node.id, report, now);
+          if (previous !== report.ip) await updateReportedIp(db, node.id, report, previous, now);
           failures.push(`${report.type}: ${result.error}`);
           await logDnsFailure(db, {
             nodeId: node.id,
             dnsOwnerId: snapshot.ownerId,
             type: report.type,
             ip: report.ip,
-            recordLabel: record === '@' ? snapshot.domainName : `${record}.${snapshot.domainName}`,
+            recordLabel: dnsLabel(snapshot.domainName, record),
             shortRecord: record,
             error: result.error,
             now,
@@ -111,11 +111,16 @@ export async function POST(request: Request) {
         }
 
         const repairedExistingAddress = previous === report.ip && !('unchanged' in result);
-        if (previous !== report.ip) await updateReportedIp(db, node.id, report, now);
+        if (previous !== report.ip) await updateReportedIp(db, node.id, report, previous, now);
         if (previous !== report.ip || repairedExistingAddress) {
           await insertReportEvent(db, {
             nodeId: node.id,
-            kind: 'dns_synced',
+            kind: await dnsSuccessKind(db, {
+              nodeId: node.id,
+              type: report.type,
+              label: dnsLabel(snapshot.domainName, record),
+              shortRecord: record,
+            }),
             message: previous === report.ip
               ? `${report.type} 记录 ${record} 已重新校准`
               : `${report.type} 记录 ${record} 已同步`,
@@ -130,7 +135,7 @@ export async function POST(request: Request) {
             dnsOwnerId: snapshot.ownerId,
             type: report.type,
             ip: report.ip,
-            label: record === '@' ? snapshot.domainName : `${record}.${snapshot.domainName}`,
+            label: dnsLabel(snapshot.domainName, record),
             shortRecord: record,
             now,
           });
@@ -138,12 +143,12 @@ export async function POST(request: Request) {
         continue;
       }
 
-      await updateReportedIp(db, node.id, report, now);
-      if (sharedTargets.length) continue;
+      await updateReportedIp(db, node.id, report, previous, now);
+      if (previous || sharedTargets.length) continue;
       await insertReportEvent(db, {
         nodeId: node.id,
-        kind: 'ip_changed',
-        message: `${report.type} 地址已变化，未绑定 DNS 记录`,
+        kind: 'ip_reported',
+        message: `${ipLabel(report.type)} 首次上报：${report.ip}，未绑定 DNS 记录`,
         ipType: report.type,
         ip: report.ip,
         createdAt: now,
@@ -165,11 +170,25 @@ export async function POST(request: Request) {
   }
 }
 
-async function updateReportedIp(db: AppDb, nodeId: string, report: AddressReport, now: Date) {
+// 保存新地址；机器原来有地址时（换 IP）记一条变化事件，首次上报不算变化。
+async function updateReportedIp(db: AppDb, nodeId: string, report: AddressReport, previous: string | null, now: Date) {
   await db.update(nodes).set({
     ...(report.type === 'A' ? { ipv4: report.ip } : { ipv6: report.ip }),
     updatedAt: now,
   }).where(eq(nodes.id, nodeId));
+  if (!previous) return;
+  await insertReportEvent(db, {
+    nodeId,
+    kind: 'ip_changed',
+    message: `${ipLabel(report.type)} 已变化：${previous} → ${report.ip}`,
+    ipType: report.type,
+    ip: report.ip,
+    createdAt: now,
+  });
+}
+
+function ipLabel(type: AddressType) {
+  return type === 'A' ? 'IPv4' : 'IPv6';
 }
 
 async function logDnsFailure(db: AppDb, input: {
@@ -213,10 +232,15 @@ async function hasLatestDnsFailure(db: AppDb, input: { nodeId: string; type: Add
   const [latest] = await db.select({ kind: events.kind }).from(events).where(and(
     eq(events.nodeId, input.nodeId),
     eq(events.ipType, input.type),
-    inArray(events.kind, ['dns_synced', 'dns_failed']),
+    inArray(events.kind, ['dns_synced', 'dns_recovered', 'dns_failed']),
     or(...prefixes),
   )).orderBy(desc(events.createdAt), desc(events.id)).limit(1);
   return latest?.kind === 'dns_failed';
+}
+
+// 这条记录上一次是失败时，本次成功记为「恢复」，与普通同步区分。
+async function dnsSuccessKind(db: AppDb, input: { nodeId: string; type: AddressType; label: string; shortRecord?: string }) {
+  return await hasLatestDnsFailure(db, input) ? 'dns_recovered' : 'dns_synced';
 }
 
 // 校对结果一致且上一条是失败时补记一条恢复事件，避免早已恢复的失败长期排在最前面。
@@ -232,7 +256,7 @@ async function logDnsRecovery(db: AppDb, input: {
   if (!await hasLatestDnsFailure(db, input)) return;
   await insertReportEvent(db, {
     nodeId: input.nodeId,
-    kind: 'dns_synced',
+    kind: 'dns_recovered',
     message: `${input.type} 记录 ${input.label} 校对已恢复一致`,
     dnsOwnerId: input.dnsOwnerId,
     ipType: input.type,

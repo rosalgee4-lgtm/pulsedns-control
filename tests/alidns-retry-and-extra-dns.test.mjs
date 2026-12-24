@@ -269,9 +269,9 @@ test('additional domains can be added to and removed from an existing node by it
 });
 
 test('a failure that has since recovered gets exactly one recovery event, per record', async () => {
-  const recovered = (label) => eventCount(nodeId, "kind = 'dns_synced' AND message = ?", [`A 记录 ${label} 校对已恢复一致`]);
+  const recovered = (label) => eventCount(nodeId, "kind = 'dns_recovered' AND message = ?", [`A 记录 ${label} 校对已恢复一致`]);
   const failed = (label) => eventCount(nodeId, "kind = 'dns_failed' AND message LIKE ?", [`A 记录 ${label} 同步失败：%`]);
-  const latest = async () => (await database.query("SELECT kind, message FROM events WHERE node_id = ? AND ip_type = 'A' AND kind IN ('dns_synced', 'dns_failed') ORDER BY id DESC LIMIT 1", [nodeId]))[0];
+  const latest = async () => (await database.query("SELECT kind, message FROM events WHERE node_id = ? AND ip_type = 'A' AND kind IN ('dns_synced', 'dns_recovered', 'dns_failed') ORDER BY id DESC LIMIT 1", [nodeId]))[0];
 
   // 正常校对不写事件。
   const before = await eventCount(nodeId, '1 = 1');
@@ -291,7 +291,7 @@ test('a failure that has since recovered gets exactly one recovery event, per re
   assert.equal((await report('198.51.100.11')).status, 200);
   assert.equal(await recovered('ex.second.example'), 1);
   assert.equal(await recovered('jp1.admin.example'), 0, 'records are judged independently');
-  assert.deepEqual(await latest(), { kind: 'dns_synced', message: 'A 记录 ex.second.example 校对已恢复一致' });
+  assert.deepEqual(await latest(), { kind: 'dns_recovered', message: 'A 记录 ex.second.example 校对已恢复一致' });
   assert.equal((await report('198.51.100.11')).status, 200);
   assert.equal(await recovered('ex.second.example'), 1, 'not repeated on later reconciles');
 
@@ -377,8 +377,8 @@ test('recovery matching keeps similar record names apart (apex @, jp1 vs jp10)',
 
   assert.equal((await send()).status, 200);
   for (const [label, expected] of [['jp10.second.example', 1], ['jp1.second.example', 0], ['admin.example', 1]]) {
-    assert.equal(await count('dns_synced', `A 记录 ${label} 校对已恢复一致`), expected, label);
+    assert.equal(await count('dns_recovered', `A 记录 ${label} 校对已恢复一致`), expected, label);
   }
   assert.equal((await send()).status, 200);
-  assert.equal(await count('dns_synced', '%校对已恢复一致'), 2);
+  assert.equal(await count('dns_recovered', '%校对已恢复一致'), 2);
 });

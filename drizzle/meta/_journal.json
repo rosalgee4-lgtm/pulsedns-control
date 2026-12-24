@@ -36,6 +36,13 @@
       "when": 1796232044037,
       "tag": "0004_event_dns_owner",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "5",
+      "when": 1798126761568,
+      "tag": "0005_node_offline_since",
+      "breakpoints": true
     }
   ]
 }

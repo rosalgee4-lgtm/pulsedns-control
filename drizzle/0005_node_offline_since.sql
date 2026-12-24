@@ -1,0 +1,1 @@
+ALTER TABLE `nodes` ADD `offline_since` datetime(3);

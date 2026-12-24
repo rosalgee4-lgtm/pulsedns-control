@@ -13,7 +13,7 @@ function ownedBy(db: AppDb, user: CurrentUser) {
 }
 
 // 解析相关事件的消息里带有完整域名。
-const DNS_EVENT_KINDS = ['dns_synced', 'dns_failed', 'dns_record_added', 'dns_record_removed', 'dns_paused', 'dns_pause_failed'];
+const DNS_EVENT_KINDS = ['dns_synced', 'dns_recovered', 'dns_failed', 'dns_record_added', 'dns_record_removed', 'dns_paused', 'dns_pause_failed'];
 
 // 普通用户只能看到属于自己的解析：分享机器不会带出机器主人或其他合租用户的域名。
 function dnsVisibleTo(user: CurrentUser) {

@@ -67,6 +67,8 @@ export const nodes = mysqlTable('nodes', {
   dnsOperationExpiresAt: timestamp('dns_operation_expires_at'),
   lastSeenAt: timestamp('last_seen_at'),
   lastTaskPollAt: timestamp('last_task_poll_at'),
+  // 机器离线时记录最后一次联系面板的时间；在线为空。由 lib/node-presence.ts 统一判定和更新。
+  offlineSince: timestamp('offline_since'),
   // 远程升级探针：queued = 等待探针领取，running = 探针已开始升级（等待新版本上报）。
   agentUpgradeId: varchar('agent_upgrade_id', { length: 36 }),
   agentUpgradeStatus: varchar('agent_upgrade_status', { length: 12, enum: ['queued', 'running'] }),

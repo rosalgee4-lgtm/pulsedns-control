@@ -50,6 +50,8 @@ type NodeRow = {
   provider: string; domainName: string | null; syncEnabled: boolean;
   agentVersion: string | null; lastTaskPollAt: string | null; nyanpassStatus: string;
   provisionLastCompletedStep: string | null;
+  // 离线时为最后一次联系面板的时间，在线为空（由主控判定）。
+  offlineSince: string | null;
   installationAvailable: boolean;
   ownerId: string; ownerName?: string;
   // 机器分享：sharedWithMe 表示这台机器是分享给当前用户的；sharedWith 只有管理员能看到。
@@ -72,7 +74,8 @@ type DomainRow = { name: string; ownerId: string; ownerName: string; accountId: 
 type AliyunAccountRow = { id: string; ownerId: string; ownerName: string; name: string; accessKeyId: string; accessKeySecret: string; createdAt: string };
 type SessionUser = { id: string; name: string; role: 'admin' | 'user' };
 type AdminUserRow = { id: string; username: string; role: string; nodeCount: number; createdAt: string };
-type AdminState = { multiUserEnabled: boolean; users: AdminUserRow[] };
+type TelegramState = { configured: boolean; botToken: string; chatId: string; error: string | null; errorAt: string | null };
+type AdminState = { multiUserEnabled: boolean; telegram: TelegramState; users: AdminUserRow[] };
 type InstallationCommands = { installUrl: string; connectCommand: string; startupScript: string; expiresAt: string | null; node: { id: string; name: string; region: string } };
 type CreatedNode = InstallationCommands & { instances: NyanpassRow[]; dnsRecords?: DnsRecordRow[] };
 type ExtraDnsDraft = { domainName: string; recordV4: string; recordV6: string };
@@ -156,6 +159,8 @@ export default function Dashboard({ basePath, user, initialNodes, initialDomains
   const refreshSequence = useRef(0);
   const nyanpassRef = useRef(initialNyanpass);
   const reported = nodes.filter((node) => Boolean(node.lastSeenAt)).length;
+  const offline = nodes.filter((node) => Boolean(node.offlineSince)).length;
+  const online = nodes.filter((node) => Boolean(node.lastSeenAt) && !node.offlineSince).length;
   const records = nodes.reduce((sum, node) => sum + Number(Boolean(node.recordV4)) + Number(Boolean(node.recordV6)), 0);
   const hasActiveNyanpassSync = nyanpass.some((instance) => instance.status === 'pending' || instance.status === 'running');
 
@@ -277,7 +282,7 @@ export default function Dashboard({ basePath, user, initialNodes, initialDomains
         recordV4: String(form.get('recordV4') || '') || null, recordV6: String(form.get('recordV6') || '') || null,
         lastSeenAt: null, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
         provider: 'alidns', domainName: String(form.get('domainName') || '') || null,
-        syncEnabled: true, agentVersion: null, lastTaskPollAt: null, nyanpassStatus: 'awaiting', provisionLastCompletedStep: null, installationAvailable: true,
+        syncEnabled: true, agentVersion: null, lastTaskPollAt: null, offlineSince: null, nyanpassStatus: 'awaiting', provisionLastCompletedStep: null, installationAvailable: true,
       }, ...current]);
     } catch {
       setError('无法确认节点是否创建成功，请刷新页面核对后再操作。');
@@ -678,7 +683,7 @@ export default function Dashboard({ basePath, user, initialNodes, initialDomains
                   <div className="summary-item"><span>已登记节点</span><strong>{nodes.length}</strong><small>DDNS 探针</small></div>
                   <div className="summary-item"><span>托管记录</span><strong>{records}</strong><small>阿里云 DNS</small></div>
                   <div className="summary-item"><span>最近事件</span><strong>{events.length}</strong><small>已审计</small></div>
-                  <div className="summary-item"><span>已有地址上报</span><strong>{reported} <em>/ {nodes.length}</em></strong><small className={nodes.length - reported ? 'warning' : ''}>{!nodes.length ? '暂无节点' : nodes.length - reported ? '等待首次上报' : '均已上报'}</small></div>
+                  <div className="summary-item"><span>在线机器</span><strong>{online} <em>/ {nodes.length}</em></strong><small className={offline || nodes.length - reported ? 'warning' : ''}>{!nodes.length ? '暂无节点' : offline ? `${offline} 台离线` : nodes.length - reported ? '等待首次上报' : '全部在线'}</small></div>
                 </div>
               </section>
               <NodesPanel nodes={nodes} user={user} instances={nyanpass} onCreateInstance={openNyanpassModal} onShare={(node) => setSharingNodeId(node.id)} now={now} onCreate={openCreateModal} onEdit={beginNodeEdit} onRemove={removeNode} onInstall={openNodeInstallation} onUpgrade={showAgentUpgrade} loadingInstallationId={loadingInstallationId} removingNodeId={removingNodeId} deleteError={nodeDeleteError} notice={nodeEditNotice} />
@@ -885,8 +890,9 @@ function NodesPanel({ nodes, user, instances, onCreateInstance, onShare, now, on
         const bootstrapLocked = isBootstrapLockedStatus(node.nyanpassStatus);
         const sshChanged = ['failed', 'uncertain'].includes(node.nyanpassStatus) && node.provisionLastCompletedStep === 'ssh';
         const removing = removingNodeId === node.id;
-        const statusLabel = bootstrapStalled ? 'User data 未执行' : bootstrapLocked ? bootstrapStatusLabel(node.nyanpassStatus) : hasReported ? '已上报' : '等待首次上报';
-        return [<tr key={node.id} className="machine-main-row"><td><span className="node-name"><i className={hasReported ? '' : 'warn'} />{node.name}{node.sharedWithMe && <b className="share-badge">共享</b>}</span>{node.sharedWith?.length ? <small>已分享给 {node.sharedWith.map((share) => share.username).join('、')}</small> : null}</td><td><code>{node.ipv4 ?? '等待 IPv4 上报'}{node.recordV4 ? ` → ${fqdn(node.domainName, node.recordV4)}` : ''}</code><code>{node.ipv6 ?? '等待 IPv6 上报'}{node.recordV6 ? ` → ${fqdn(node.domainName, node.recordV6)}` : ''}</code></td><td>{relativeTime(node.lastSeenAt, now)}</td><td><span className={hasReported && !bootstrapLocked ? 'badge online' : 'badge warning'}>{statusLabel}</span>{bootstrapStalled && <small className="sync-error" role="alert">检查 User data、CRLF 和出站网络</small>}{node.provisionLastCompletedStep && bootstrapLocked && <small>最后完成：{provisionStepLabel(node.provisionLastCompletedStep)}</small>}{sshChanged && <small className="sync-error" role="alert">SSH 凭据已变更，请使用新密码核查</small>}{node.agentUpgradeStatus && <small>探针升级中 → v{node.agentUpgradeTargetVersion}</small>}</td><td>{node.sharedWithMe ? <button type="button" className="edit-link" disabled={bootstrapLocked} onClick={() => onCreateInstance(node.id)}>添加实例</button> : <div className="row-actions">
+        const statusLabel = bootstrapStalled ? 'User data 未执行' : bootstrapLocked ? bootstrapStatusLabel(node.nyanpassStatus) : node.offlineSince ? '离线' : hasReported ? '在线' : '等待首次上报';
+        const statusClass = bootstrapLocked ? 'warning' : node.offlineSince ? 'failed' : hasReported ? 'online' : 'warning';
+        return [<tr key={node.id} className="machine-main-row"><td><span className="node-name"><i className={node.offlineSince ? 'off' : hasReported ? '' : 'warn'} />{node.name}{node.sharedWithMe && <b className="share-badge">共享</b>}</span>{node.sharedWith?.length ? <small>已分享给 {node.sharedWith.map((share) => share.username).join('、')}</small> : null}</td><td><code>{node.ipv4 ?? '等待 IPv4 上报'}{node.recordV4 ? ` → ${fqdn(node.domainName, node.recordV4)}` : ''}</code><code>{node.ipv6 ?? '等待 IPv6 上报'}{node.recordV6 ? ` → ${fqdn(node.domainName, node.recordV6)}` : ''}</code></td><td>{relativeTime(node.lastSeenAt, now)}</td><td><span className={`badge ${statusClass}`}>{statusLabel}</span>{node.offlineSince && <small className="sync-error">{bootstrapLocked ? '离线，' : ''}最后联系 {relativeTime(node.offlineSince, now)}</small>}{bootstrapStalled && <small className="sync-error" role="alert">检查 User data、CRLF 和出站网络</small>}{node.provisionLastCompletedStep && bootstrapLocked && <small>最后完成：{provisionStepLabel(node.provisionLastCompletedStep)}</small>}{sshChanged && <small className="sync-error" role="alert">SSH 凭据已变更，请使用新密码核查</small>}{node.agentUpgradeStatus && <small>探针升级中 → v{node.agentUpgradeTargetVersion}</small>}</td><td>{node.sharedWithMe ? <button type="button" className="edit-link" disabled={bootstrapLocked} onClick={() => onCreateInstance(node.id)}>添加实例</button> : <div className="row-actions">
           <button type="button" className="edit-link" disabled={removing || loadingInstallationId !== null} onClick={() => onInstall(node)}>{loadingInstallationId === node.id ? '读取中…' : '安装命令'}</button>
           {(!node.installationAvailable || node.nyanpassStatus === 'ready') && <button type="button" className="edit-link" disabled={removing} onClick={() => onUpgrade(node)}>升级命令</button>}
           {user.role === 'admin' && <button type="button" className="edit-link" disabled={removing} onClick={() => onShare(node)}>分享</button>}
@@ -1044,9 +1050,11 @@ function AliyunDomainsPanel({ apiPath, user, domains, onDomainsChange, accounts,
   </>;
 }
 
+type SettingsScope = 'password' | 'admin' | 'telegram';
+
 function SettingsPanel({ apiPath, user, admin, onAdminChange }: { apiPath: (path: string) => string; user: SessionUser; admin: AdminState | null; onAdminChange: (update: (current: AdminState | null) => AdminState | null) => void }) {
   const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState<{ kind: 'error' | 'success'; text: string; scope: 'password' | 'admin' } | null>(null);
+  const [message, setMessage] = useState<{ kind: 'error' | 'success'; text: string; scope: SettingsScope } | null>(null);
   const [resettingId, setResettingId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
 
@@ -1056,7 +1064,7 @@ function SettingsPanel({ apiPath, user, admin, onAdminChange }: { apiPath: (path
     return { ok: response.ok, result };
   }
 
-  async function run(scope: 'password' | 'admin', action: () => Promise<string | void>) {
+  async function run(scope: SettingsScope, action: () => Promise<string | void>) {
     setSaving(true); setMessage(null);
     try {
       const done = await action();
@@ -1140,7 +1148,32 @@ function SettingsPanel({ apiPath, user, admin, onAdminChange }: { apiPath: (path
     });
   }
 
-  const notice = (scope: 'password' | 'admin') => message?.scope === scope && <p className={message.kind === 'error' ? 'panel-error' : 'panel-notice'} role={message.kind === 'error' ? 'alert' : 'status'}>{message.text}</p>;
+  function saveTelegram(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const formElement = event.currentTarget;
+    const form = new FormData(formElement);
+    void run('telegram', async () => {
+      const { ok, result } = await send('PUT', '/api/admin/notifications', { botToken: form.get('botToken'), chatId: form.get('chatId') });
+      const telegram = result.telegram as TelegramState | undefined;
+      if (!ok || !telegram) { setMessage({ kind: 'error', text: result.error ?? '保存失败', scope: 'telegram' }); return; }
+      onAdminChange((current) => current && { ...current, telegram });
+      formElement.reset();
+      return '已保存，测试消息已发到 Telegram';
+    });
+  }
+
+  function disableTelegram() {
+    if (!window.confirm('关闭 Telegram 通知并删除已保存的机器人 Token？')) return;
+    void run('telegram', async () => {
+      const { ok, result } = await send('DELETE', '/api/admin/notifications');
+      const telegram = result.telegram as TelegramState | undefined;
+      if (!ok || !telegram) { setMessage({ kind: 'error', text: result.error ?? '关闭失败', scope: 'telegram' }); return; }
+      onAdminChange((current) => current && { ...current, telegram });
+      return '已关闭 Telegram 通知';
+    });
+  }
+
+  const notice = (scope: SettingsScope) => message?.scope === scope && <p className={message.kind === 'error' ? 'panel-error' : 'panel-notice'} role={message.kind === 'error' ? 'alert' : 'status'}>{message.text}</p>;
 
   return <>
     <article className="panel dns-panel">
@@ -1153,6 +1186,21 @@ function SettingsPanel({ apiPath, user, admin, onAdminChange }: { apiPath: (path
       </form>
       {notice('password')}
     </article>
+
+    {admin && <article className="panel dns-panel">
+      <div className="panel-heading"><div><h3>Telegram 通知</h3><p>机器离线与恢复、换 IP、解析失败与恢复、开机安装失败时发消息给你，包含面板上的所有机器</p></div></div>
+      <div className="setting-row">
+        <div><strong>{admin.telegram.configured ? '已开启' : '未开启'}</strong><small>{admin.telegram.configured ? admin.telegram.chatId ? `机器人 ${admin.telegram.botToken}，聊天 ID ${admin.telegram.chatId}` : '配置无法读取' : '填写下面两项后开启'}</small>{admin.telegram.error && <small className="sync-error" role="alert">{admin.telegram.errorAt ? `${new Date(admin.telegram.errorAt).toLocaleString()} 发送失败，会自动重试：` : ''}{admin.telegram.error}</small>}</div>
+        {admin.telegram.configured && <button type="button" className="danger-link" disabled={saving} onClick={disableTelegram}>关闭通知</button>}
+      </div>
+      <form key={admin.telegram.chatId} className="node-form domain-form" onSubmit={saveTelegram} autoComplete="off">
+        <label>机器人 Token<input name="botToken" type="password" autoComplete="new-password" spellCheck={false} required={!admin.telegram.chatId} placeholder={admin.telegram.chatId ? '留空则沿用已保存的' : '@BotFather 给出的 Token'} /></label>
+        <label>聊天 ID<input name="chatId" required autoComplete="off" spellCheck={false} defaultValue={admin.telegram.chatId} placeholder="例如：123456789，群为负数" /></label>
+        <button className="primary-button" disabled={saving}>{saving ? '发送中…' : '保存并发送测试消息'}</button>
+      </form>
+      {notice('telegram')}
+      <p className="form-hint shared-dns-hint">在 Telegram 里找 @BotFather 发送 /newbot 建一个机器人，拿到 Token；再给你的机器人随便发一条消息，然后找 @userinfobot 查看自己的 ID，填到聊天 ID。</p>
+    </article>}
 
     {admin && <article className="panel dns-panel">
       <div className="panel-heading"><div><h3>管理员设置</h3><p>多用户模式关闭时只允许管理员登录；开启后，普通用户只能看到和管理自己的节点、主域名与阿里云账号</p></div></div>
@@ -1322,7 +1370,7 @@ function NyanpassPanel({ user, instances, nodes, hasNodes, syncingIds, errors, n
         const nodeInstances = instances.filter((instance) => instance.nodeId === node.id);
         const locked = isBootstrapLockedStatus(node.nyanpassStatus);
         return <tbody key={node.id}>
-          <tr className="machine-row"><td colSpan={4}><span className="node-name">{node.name}{node.sharedWithMe && <b className="share-badge">共享</b>}</span><small>{machineSummary(node)}</small></td><td><span className="button-reason" title={locked ? '请等待节点开机安装完成后再追加实例' : undefined}><button type="button" className="edit-link" disabled={locked} onClick={() => onCreate(node.id)}>＋ 添加实例</button></span></td></tr>
+          <tr className="machine-row"><td colSpan={4}><span className="node-name">{node.name}{node.sharedWithMe && <b className="share-badge">共享</b>}{node.offlineSince && <b className="share-badge offline-badge">离线</b>}</span><small>{machineSummary(node)}</small></td><td><span className="button-reason" title={locked ? '请等待节点开机安装完成后再追加实例' : undefined}><button type="button" className="edit-link" disabled={locked} onClick={() => onCreate(node.id)}>＋ 添加实例</button></span></td></tr>
           {nodeInstances.length ? nodeInstances.map((instance) => {
             const capable = supportsRemoteSync(node.agentVersion);
             const polling = nodeCanQueueTasks(node, instances, now);
@@ -1468,8 +1516,12 @@ function eventKindLabel(kind: string) {
     node_unshared: '取消分享',
     dns_record_added: '添加解析',
     dns_record_removed: '移除解析',
+    node_offline: '机器离线',
+    node_online: '机器恢复在线',
     ip_changed: 'IP 变化',
+    ip_reported: '首次上报 IP',
     dns_synced: 'DNS 同步',
+    dns_recovered: 'DNS 恢复',
     dns_failed: 'DNS 失败',
     nyanpass_created: 'Nyanpass 添加',
     nyanpass_updated: 'Nyanpass 修改',
