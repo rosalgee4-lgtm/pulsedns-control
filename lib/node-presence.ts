@@ -81,7 +81,7 @@ async function markOnline(db: AppDb, nodeId: string, offlineSince: Date, now: Da
   });
 }
 
-function durationLabel(ms: number) {
+export function durationLabel(ms: number) {
   const minutes = Math.max(1, Math.round(ms / MINUTE));
   if (minutes < 60) return `${minutes} 分钟`;
   const hours = Math.floor(minutes / 60);

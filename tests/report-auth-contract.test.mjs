@@ -43,7 +43,7 @@ test('unchanged addresses are periodically reconciled with bounded report retrie
 
 test('the master stores accepted IPs, silently verifies unchanged DNS, and coalesces failures', () => {
   assert.match(route, /if \(previous === report\.ip && !hasDnsMapping\) continue/);
-  assert.match(route, /syncAliDnsRecord\(snapshot\.domainName, record, report\.type, report\.ip\)/);
+  assert.match(route, /syncAliDnsRecord\(snapshot\.domainName, record, report\.type, report\.ip, \{ enable: resume \}\)/);
   assert.match(route, /if \(previous !== report\.ip\) await updateReportedIp[\s\S]*failures\.push/);
   assert.match(route, /repairedExistingAddress = previous === report\.ip && !\('unchanged' in result\)/);
   assert.match(route, /dnsFailureDedupeMs = 60 \* 60 \* 1000/);

@@ -7,7 +7,7 @@ import { acquireNodeOperationLock, releaseNodeOperationLock } from '@/lib/node-o
 import { bearerToken, sha256 } from '@/lib/security';
 import { cleanText, validIPv4, validIPv6 } from '@/lib/validation';
 import { pruneEventsAfterInsert } from '@/lib/event-retention';
-import { dnsLabel, sharedDnsTargets } from '@/lib/shared-dns';
+import { clearDnsResume, dnsLabel, sharedDnsTargets } from '@/lib/shared-dns';
 
 type AddressType = 'A' | 'AAAA';
 type ReportBody = {
@@ -69,12 +69,13 @@ export async function POST(request: Request) {
       const sharedTargets = (await sharedDnsTargets(db, node.id, report.type))
         .filter((target) => snapshot.syncEnabled || target.ownerId !== snapshot.ownerId);
       for (const target of sharedTargets) {
-        const result = await syncAliDnsRecord(target.domainName, target.record, report.type, report.ip);
+        const result = await syncAliDnsRecord(target.domainName, target.record, report.type, report.ip, { enable: target.resume });
         if (!result.ok) {
           failures.push(`${report.type} ${target.label}: ${result.error}`);
           await logDnsFailure(db, { nodeId: node.id, dnsOwnerId: target.ownerId, type: report.type, ip: report.ip, recordLabel: target.label, error: result.error, now });
           continue;
         }
+        if (target.resume) await clearDnsResume(db, { recordId: target.id }, report.type);
         if (previous !== report.ip || !('unchanged' in result)) {
           await insertReportEvent(db, {
             nodeId: node.id,
@@ -93,7 +94,8 @@ export async function POST(request: Request) {
       if (previous === report.ip && !hasDnsMapping) continue;
 
       if (hasDnsMapping && snapshot.domainName && record) {
-        const result = await syncAliDnsRecord(snapshot.domainName, record, report.type, report.ip);
+        const resume = report.type === 'A' ? snapshot.resumeV4 : snapshot.resumeV6;
+        const result = await syncAliDnsRecord(snapshot.domainName, record, report.type, report.ip, { enable: resume });
         if (!result.ok) {
           if (previous !== report.ip) await updateReportedIp(db, node.id, report, previous, now);
           failures.push(`${report.type}: ${result.error}`);
@@ -110,6 +112,7 @@ export async function POST(request: Request) {
           continue;
         }
 
+        if (resume) await clearDnsResume(db, { nodeId: node.id }, report.type);
         const repairedExistingAddress = previous === report.ip && !('unchanged' in result);
         if (previous !== report.ip) await updateReportedIp(db, node.id, report, previous, now);
         if (previous !== report.ip || repairedExistingAddress) {

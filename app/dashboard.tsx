@@ -43,6 +43,7 @@ function isViewId(value: string): value is ViewId {
   return navigation.some((item) => item.id === value);
 }
 
+type ShareRow = { userId: string; username: string; expiresAt: string | null };
 type NodeRow = {
   id: string; name: string; region: string; ipv4: string | null; ipv6: string | null;
   recordV4: string | null; recordV6: string | null; lastSeenAt: string | null;
@@ -55,7 +56,7 @@ type NodeRow = {
   installationAvailable: boolean;
   ownerId: string; ownerName?: string;
   // 机器分享：sharedWithMe 表示这台机器是分享给当前用户的；sharedWith 只有管理员能看到。
-  sharedWithMe?: boolean; sharedWith?: Array<{ userId: string; username: string }>;
+  sharedWithMe?: boolean; sharedWith?: ShareRow[];
   agentUpgradeStatus?: 'queued' | 'running' | null; agentUpgradeTargetVersion?: string | null;
 };
 type EventRow = { id: number; nodeId: string; nodeName: string; level: string; kind: string; message: string; createdAt: string };
@@ -68,6 +69,8 @@ type NyanpassRow = {
   hasCredential: boolean;
   ownerId: string; ownerName?: string | null;
   taskStatus: string | null; taskCreatedAt: string | null; taskClaimedAt: string | null; taskLeaseExpiresAt: string | null;
+  // 探针上报的服务运行状态；为空表示未知（旧探针或机器离线）。
+  serviceState: 'running' | 'suspect' | 'stopped' | null; serviceChangedAt: string | null;
 };
 type NyanpassDraft = { name: string; command: string };
 type DomainRow = { name: string; ownerId: string; ownerName: string; accountId: string; createdAt: string };
@@ -80,6 +83,7 @@ type InstallationCommands = { installUrl: string; connectCommand: string; startu
 type CreatedNode = InstallationCommands & { instances: NyanpassRow[]; dnsRecords?: DnsRecordRow[] };
 type ExtraDnsDraft = { domainName: string; recordV4: string; recordV6: string };
 type CreatedNyanpass = { instance: NyanpassRow };
+type DeletedNode = { error?: string; requiresUncertainConfirmation?: boolean; pausedRecords?: number; warnings?: string[] };
 type UpdatedNode = { node: NodeRow; events: EventRow[]; warnings: string[] };
 type UpdatedNyanpass = { instance: NyanpassRow; event: EventRow };
 
@@ -143,6 +147,7 @@ export default function Dashboard({ basePath, user, initialNodes, initialDomains
   const [removingNodeId, setRemovingNodeId] = useState<string | null>(null);
   const [nodeDeleteError, setNodeDeleteError] = useState('');
   const [nodeEditNotice, setNodeEditNotice] = useState('');
+  const [deletingNode, setDeletingNode] = useState<NodeRow | null>(null);
   const [editError, setEditError] = useState('');
   const [syncingNyanpassIds, setSyncingNyanpassIds] = useState<Set<string>>(new Set());
   const [nyanpassErrors, setNyanpassErrors] = useState<Record<string, string>>({});
@@ -397,30 +402,30 @@ export default function Dashboard({ basePath, user, initialNodes, initialDomains
     setCopyFeedback('idle');
   }
 
-  async function removeNode(node: NodeRow) {
-    const hasKnownUncertain = node.nyanpassStatus === 'failed'
-      || nyanpass.some((instance) => instance.nodeId === node.id && instance.status === 'uncertain');
-    const confirmation = isBootstrapLockedStatus(node.nyanpassStatus)
-      ? `节点“${node.name}”尚未完成开机安装。请确认还没有执行脚本，或已经在 VPS 停止安装；删除只清理控制台登记，不会停止或卸载机器上的服务。继续吗？`
-      : hasKnownUncertain
-        ? `节点“${node.name}”存在结果未知的安装。请先到 VPS 确认所有安装进程已经结束；删除会失去晚到回执关联，也不会卸载机器上的服务。确认已经核查并继续吗？`
-      : `删除节点“${node.name}”及其事件和 Nyanpass 登记？这不会卸载 VPS 上的 DDNS 或 Nyanpass 服务。`;
-    if (!window.confirm(confirmation)) return;
+  const hasUncertainInstall = (node: NodeRow) => node.nyanpassStatus === 'failed'
+    || nyanpass.some((instance) => instance.nodeId === node.id && instance.status === 'uncertain');
+
+  // 由删除确认弹窗调用；pauseDns 表示同时在阿里云上暂停这台机器的解析。
+  async function removeNode(node: NodeRow, pauseDns: boolean) {
+    const hasKnownUncertain = hasUncertainInstall(node);
+    setDeletingNode(null);
     setRemovingNodeId(node.id);
-    setNodeDeleteError('');
+    setNodeDeleteError(''); setNodeEditNotice('');
     try {
       const provisionConfirmation = isBootstrapLockedStatus(node.nyanpassStatus) ? '&confirmProvisioning=checked' : '';
       const uncertainConfirmation = hasKnownUncertain ? '&confirmUncertain=checked' : '';
-      const deleteRequest = (extraConfirmation = '') => fetchWithTimeout(apiPath(`/api/admin/nodes?id=${encodeURIComponent(node.id)}${provisionConfirmation}${uncertainConfirmation}${extraConfirmation}`), { method: 'DELETE' });
+      const deleteRequest = (extraConfirmation = '') => fetchWithTimeout(apiPath(`/api/admin/nodes?id=${encodeURIComponent(node.id)}${pauseDns ? '&pauseDns=1' : ''}${provisionConfirmation}${uncertainConfirmation}${extraConfirmation}`), { method: 'DELETE' });
       let response = await deleteRequest();
-      let result = await response.json().catch(() => ({ error: '主控返回了无效响应' })) as { error?: string; requiresUncertainConfirmation?: boolean };
+      let result = await response.json().catch(() => ({ error: '主控返回了无效响应' })) as DeletedNode;
       if (!response.ok && result.requiresUncertainConfirmation && !hasKnownUncertain) {
         const verified = window.confirm(`主控检测到节点“${node.name}”还有旧的结果未知任务。请先到 VPS 确认安装进程已经结束；删除后无法再接收回执。确认已经核查并继续吗？`);
         if (!verified) { setNodeDeleteError(result.error ?? '已取消删除'); return; }
         response = await deleteRequest('&confirmUncertain=checked');
-        result = await response.json().catch(() => ({ error: '主控返回了无效响应' })) as { error?: string; requiresUncertainConfirmation?: boolean };
+        result = await response.json().catch(() => ({ error: '主控返回了无效响应' })) as DeletedNode;
       }
       if (!response.ok) { setNodeDeleteError(result.error ?? '删除节点失败'); return; }
+      if (result.warnings?.length) setNodeDeleteError(`节点 ${node.name} 已删除，但下面的解析没能在阿里云上暂停，请到阿里云控制台手动处理：${result.warnings.join('；')}`);
+      else if (result.pausedRecords) setNodeEditNotice(`节点 ${node.name} 已删除，${result.pausedRecords} 条解析已在阿里云上暂停`);
       refreshSequence.current += 1;
       setNodes((current) => current.filter((item) => item.id !== node.id));
       setNyanpass((current) => current.filter((instance) => instance.nodeId !== node.id));
@@ -642,7 +647,7 @@ export default function Dashboard({ basePath, user, initialNodes, initialDomains
   const createdNyanpassNode = createdNyanpass ? nodes.find((node) => node.id === createdNyanpass.instance.nodeId) : null;
   const createdNyanpassNodeReady = Boolean(createdNyanpassNode && supportsRemoteSync(createdNyanpassNode.agentVersion) && nodeCanQueueTasks(createdNyanpassNode, nyanpass, now));
   const editingNyanpassRequiresCommand = Boolean(editingNyanpass && requiresFreshNyanpassCommand(editingNyanpass));
-  const hasModal = showCreate || showNyanpass || Boolean(editingNode) || Boolean(editingNyanpass) || Boolean(agentUpgrade) || Boolean(sharingNode);
+  const hasModal = showCreate || showNyanpass || Boolean(editingNode) || Boolean(editingNyanpass) || Boolean(agentUpgrade) || Boolean(sharingNode) || Boolean(deletingNode);
 
   return (
     <main className={`app-shell${navOpen ? '' : ' nav-collapsed'}`}>
@@ -665,7 +670,7 @@ export default function Dashboard({ basePath, user, initialNodes, initialDomains
               {navigation.filter((item) => item.group === group).map((item) => <NavLink key={item.id} item={item} active={activeView === item.id} onSelect={setActiveView} />)}
             </div>)}
           </nav>
-          <div className="sidebar-foot"><span className="health-dot" /> 主控运行正常<small>v0.9.2 · {nodes.length} 个探针</small></div>
+          <div className="sidebar-foot"><span className="health-dot" /> 主控运行正常<small>v0.9.3 · {nodes.length} 个探针</small></div>
         </aside>
 
         <section className="workspace" inert={hasModal}>
@@ -686,12 +691,12 @@ export default function Dashboard({ basePath, user, initialNodes, initialDomains
                   <div className="summary-item"><span>在线机器</span><strong>{online} <em>/ {nodes.length}</em></strong><small className={offline || nodes.length - reported ? 'warning' : ''}>{!nodes.length ? '暂无节点' : offline ? `${offline} 台离线` : nodes.length - reported ? '等待首次上报' : '全部在线'}</small></div>
                 </div>
               </section>
-              <NodesPanel nodes={nodes} user={user} instances={nyanpass} onCreateInstance={openNyanpassModal} onShare={(node) => setSharingNodeId(node.id)} now={now} onCreate={openCreateModal} onEdit={beginNodeEdit} onRemove={removeNode} onInstall={openNodeInstallation} onUpgrade={showAgentUpgrade} loadingInstallationId={loadingInstallationId} removingNodeId={removingNodeId} deleteError={nodeDeleteError} notice={nodeEditNotice} />
+              <NodesPanel nodes={nodes} user={user} instances={nyanpass} onCreateInstance={openNyanpassModal} onShare={(node) => setSharingNodeId(node.id)} now={now} onCreate={openCreateModal} onEdit={beginNodeEdit} onRemove={setDeletingNode} onInstall={openNodeInstallation} onUpgrade={showAgentUpgrade} loadingInstallationId={loadingInstallationId} removingNodeId={removingNodeId} deleteError={nodeDeleteError} notice={nodeEditNotice} />
               <ActivityPanel events={events} now={now} limit={5} />
             </>}
 
             {activeView === 'nodes' && <section className="view-page" aria-label={viewTitles.nodes}>
-              <NodesPanel nodes={nodes} user={user} instances={nyanpass} onCreateInstance={openNyanpassModal} onShare={(node) => setSharingNodeId(node.id)} now={now} onCreate={openCreateModal} onEdit={beginNodeEdit} onRemove={removeNode} onInstall={openNodeInstallation} onUpgrade={showAgentUpgrade} loadingInstallationId={loadingInstallationId} removingNodeId={removingNodeId} deleteError={nodeDeleteError} notice={nodeEditNotice} />
+              <NodesPanel nodes={nodes} user={user} instances={nyanpass} onCreateInstance={openNyanpassModal} onShare={(node) => setSharingNodeId(node.id)} now={now} onCreate={openCreateModal} onEdit={beginNodeEdit} onRemove={setDeletingNode} onInstall={openNodeInstallation} onUpgrade={showAgentUpgrade} loadingInstallationId={loadingInstallationId} removingNodeId={removingNodeId} deleteError={nodeDeleteError} notice={nodeEditNotice} />
             </section>}
   
             {activeView === 'records' && <section className="view-page" aria-label={viewTitles.records}>
@@ -863,8 +868,10 @@ export default function Dashboard({ basePath, user, initialNodes, initialDomains
         </section>
       </div>}
 
+      {deletingNode && <DeleteNodeModal node={deletingNode} uncertain={hasUncertainInstall(deletingNode)} records={[...machineRecords(deletingNode), ...dnsRecords.filter((record) => record.nodeId === deletingNode.id).flatMap((record) => [record.recordV4, record.recordV6].filter(Boolean).map((rr) => fqdn(record.domainName, rr as string)))]} onCancel={() => setDeletingNode(null)} onConfirm={(pauseDns) => void removeNode(deletingNode, pauseDns)} />}
       {sharingNode && adminState && <ShareModal apiPath={apiPath} node={sharingNode} users={adminState.users} multiUserEnabled={adminState.multiUserEnabled} domains={domainsOwnedBy(user.id)} records={dnsRecords.filter((record) => record.nodeId === sharingNode.id && record.assigned)} onRecordsChange={setDnsRecords} onEvents={(added) => setEvents((current) => [...added, ...current].slice(0, 100))} onClose={() => setSharingNodeId(null)}
-        onShared={(share) => setNodes((current) => current.map((node) => node.id === share.nodeId ? { ...node, sharedWith: [...(node.sharedWith ?? []), { userId: share.userId, username: share.username }] } : node))}
+        onShared={(share) => setNodes((current) => current.map((node) => node.id === share.nodeId ? { ...node, sharedWith: [...(node.sharedWith ?? []), { userId: share.userId, username: share.username, expiresAt: share.expiresAt }] } : node))}
+        onExpiryChange={(share) => setNodes((current) => current.map((node) => node.id === share.nodeId ? { ...node, sharedWith: node.sharedWith?.map((item) => item.userId === share.userId ? { ...item, expiresAt: share.expiresAt } : item) } : node))}
         onUnshared={(nodeId, userId) => {
           setNodes((current) => current.map((node) => node.id === nodeId ? { ...node, sharedWith: (node.sharedWith ?? []).filter((share) => share.userId !== userId) } : node));
           setNyanpass((current) => current.filter((instance) => !(instance.nodeId === nodeId && instance.ownerId === userId)));
@@ -892,7 +899,7 @@ function NodesPanel({ nodes, user, instances, onCreateInstance, onShare, now, on
         const removing = removingNodeId === node.id;
         const statusLabel = bootstrapStalled ? 'User data 未执行' : bootstrapLocked ? bootstrapStatusLabel(node.nyanpassStatus) : node.offlineSince ? '离线' : hasReported ? '在线' : '等待首次上报';
         const statusClass = bootstrapLocked ? 'warning' : node.offlineSince ? 'failed' : hasReported ? 'online' : 'warning';
-        return [<tr key={node.id} className="machine-main-row"><td><span className="node-name"><i className={node.offlineSince ? 'off' : hasReported ? '' : 'warn'} />{node.name}{node.sharedWithMe && <b className="share-badge">共享</b>}</span>{node.sharedWith?.length ? <small>已分享给 {node.sharedWith.map((share) => share.username).join('、')}</small> : null}</td><td><code>{node.ipv4 ?? '等待 IPv4 上报'}{node.recordV4 ? ` → ${fqdn(node.domainName, node.recordV4)}` : ''}</code><code>{node.ipv6 ?? '等待 IPv6 上报'}{node.recordV6 ? ` → ${fqdn(node.domainName, node.recordV6)}` : ''}</code></td><td>{relativeTime(node.lastSeenAt, now)}</td><td><span className={`badge ${statusClass}`}>{statusLabel}</span>{node.offlineSince && <small className="sync-error">{bootstrapLocked ? '离线，' : ''}最后联系 {relativeTime(node.offlineSince, now)}</small>}{bootstrapStalled && <small className="sync-error" role="alert">检查 User data、CRLF 和出站网络</small>}{node.provisionLastCompletedStep && bootstrapLocked && <small>最后完成：{provisionStepLabel(node.provisionLastCompletedStep)}</small>}{sshChanged && <small className="sync-error" role="alert">SSH 凭据已变更，请使用新密码核查</small>}{node.agentUpgradeStatus && <small>探针升级中 → v{node.agentUpgradeTargetVersion}</small>}</td><td>{node.sharedWithMe ? <button type="button" className="edit-link" disabled={bootstrapLocked} onClick={() => onCreateInstance(node.id)}>添加实例</button> : <div className="row-actions">
+        return [<tr key={node.id} className="machine-main-row"><td><span className="node-name"><i className={node.offlineSince ? 'off' : hasReported ? '' : 'warn'} />{node.name}{node.sharedWithMe && <b className="share-badge">共享</b>}</span>{node.sharedWith?.length ? <small>已分享给 {node.sharedWith.map((share) => shareLabel(share, now)).join('、')}</small> : null}</td><td><code>{node.ipv4 ?? '等待 IPv4 上报'}{node.recordV4 ? ` → ${fqdn(node.domainName, node.recordV4)}` : ''}</code><code>{node.ipv6 ?? '等待 IPv6 上报'}{node.recordV6 ? ` → ${fqdn(node.domainName, node.recordV6)}` : ''}</code></td><td>{relativeTime(node.lastSeenAt, now)}</td><td><span className={`badge ${statusClass}`}>{statusLabel}</span>{node.offlineSince && <small className="sync-error">{bootstrapLocked ? '离线，' : ''}最后联系 {relativeTime(node.offlineSince, now)}</small>}{bootstrapStalled && <small className="sync-error" role="alert">检查 User data、CRLF 和出站网络</small>}{node.provisionLastCompletedStep && bootstrapLocked && <small>最后完成：{provisionStepLabel(node.provisionLastCompletedStep)}</small>}{sshChanged && <small className="sync-error" role="alert">SSH 凭据已变更，请使用新密码核查</small>}{node.agentUpgradeStatus && <small>探针升级中 → v{node.agentUpgradeTargetVersion}</small>}</td><td>{node.sharedWithMe ? <button type="button" className="edit-link" disabled={bootstrapLocked} onClick={() => onCreateInstance(node.id)}>添加实例</button> : <div className="row-actions">
           <button type="button" className="edit-link" disabled={removing || loadingInstallationId !== null} onClick={() => onInstall(node)}>{loadingInstallationId === node.id ? '读取中…' : '安装命令'}</button>
           {(!node.installationAvailable || node.nyanpassStatus === 'ready') && <button type="button" className="edit-link" disabled={removing} onClick={() => onUpgrade(node)}>升级命令</button>}
           {user.role === 'admin' && <button type="button" className="edit-link" disabled={removing} onClick={() => onShare(node)}>分享</button>}
@@ -1370,7 +1377,7 @@ function NyanpassPanel({ user, instances, nodes, hasNodes, syncingIds, errors, n
         const nodeInstances = instances.filter((instance) => instance.nodeId === node.id);
         const locked = isBootstrapLockedStatus(node.nyanpassStatus);
         return <tbody key={node.id}>
-          <tr className="machine-row"><td colSpan={4}><span className="node-name">{node.name}{node.sharedWithMe && <b className="share-badge">共享</b>}{node.offlineSince && <b className="share-badge offline-badge">离线</b>}</span><small>{machineSummary(node)}</small></td><td><span className="button-reason" title={locked ? '请等待节点开机安装完成后再追加实例' : undefined}><button type="button" className="edit-link" disabled={locked} onClick={() => onCreate(node.id)}>＋ 添加实例</button></span></td></tr>
+          <tr className="machine-row"><td colSpan={4}><span className="node-name">{node.name}{node.sharedWithMe && <b className="share-badge">共享</b>}{node.offlineSince && <b className="share-badge offline-badge">离线</b>}</span><small>{machineSummary(node, now)}</small></td><td><span className="button-reason" title={locked ? '请等待节点开机安装完成后再追加实例' : undefined}><button type="button" className="edit-link" disabled={locked} onClick={() => onCreate(node.id)}>＋ 添加实例</button></span></td></tr>
           {nodeInstances.length ? nodeInstances.map((instance) => {
             const capable = supportsRemoteSync(node.agentVersion);
             const polling = nodeCanQueueTasks(node, instances, now);
@@ -1405,12 +1412,12 @@ function machineRecords(node: NodeRow) {
   return Array.from(new Set([node.recordV4, node.recordV6].filter((record): record is string => Boolean(record)).map((record) => fqdn(node.domainName, record))));
 }
 
-function machineSummary(node: NodeRow) {
+function machineSummary(node: NodeRow, now: number) {
   const records = machineRecords(node);
   return [
     node.ipv4 ?? node.ipv6 ?? '等待地址上报',
     records.length ? `解析 ${records.join('、')}` : '',
-    node.sharedWith?.length ? `已分享给 ${node.sharedWith.map((share) => share.username).join('、')}` : '',
+    node.sharedWith?.length ? `已分享给 ${node.sharedWith.map((share) => shareLabel(share, now)).join('、')}` : '',
   ].filter(Boolean).join(' · ');
 }
 
@@ -1419,7 +1426,7 @@ function NyanpassStatus({ instance, now }: { instance: NyanpassRow; now: number 
     ready: { label: '已保存，待下发', className: 'warning' },
     pending: { label: '等待机器领取', className: 'pending' },
     running: { label: '机器安装中', className: 'running' },
-    success: { label: '同步成功', className: 'online' },
+    success: instance.serviceState === 'stopped' ? { label: '已停止运行', className: 'failed' } : { label: instance.serviceState ? '运行中' : '同步成功', className: 'online' },
     failed: { label: '同步失败', className: 'failed' },
     uncertain: { label: '结果未知', className: 'failed' },
     bootstrap: { label: '随开机脚本预配', className: 'neutral' },
@@ -1432,7 +1439,7 @@ function NyanpassStatus({ instance, now }: { instance: NyanpassRow; now: number 
     : instance.status === 'running' && instance.taskLeaseExpiresAt
       ? `最晚 ${new Date(instance.taskLeaseExpiresAt).toLocaleTimeString()} 回执`
       : null;
-  return <><span className={`badge ${state.className}`}>{state.label}</span>{instance.status === 'success' && instance.lastReportedAt && <small>{relativeTime(instance.lastReportedAt, now)}完成</small>}{taskDetail && <small>{taskDetail}</small>}</>;
+  return <><span className={`badge ${state.className}`}>{state.label}</span>{instance.status === 'success' && instance.serviceState === 'stopped' ? <small>{relativeTime(instance.serviceChangedAt, now)}停止</small> : instance.status === 'success' && instance.lastReportedAt && <small>{relativeTime(instance.lastReportedAt, now)}同步</small>}{taskDetail && <small>{taskDetail}</small>}</>;
 }
 
 function fqdn(domainName: string | null, rr: string) {
@@ -1531,6 +1538,8 @@ function eventKindLabel(kind: string) {
     nyanpass_sync_failed: 'Nyanpass 同步失败',
     nyanpass_sync_uncertain: 'Nyanpass 结果未知',
     nyanpass_sync_canceled: 'Nyanpass 取消排队',
+    nyanpass_service_stopped: 'Nyanpass 停止运行',
+    nyanpass_service_recovered: 'Nyanpass 恢复运行',
     nyanpass_bootstrap_succeeded: '开机安装成功',
     nyanpass_bootstrap_failed: '开机安装失败',
     nyanpass_bootstrap_started: '开机安装开始',
@@ -1549,12 +1558,55 @@ function relativeTime(value: string | null, now: number) {
   return `${Math.floor(seconds / 86400)} 天前`;
 }
 
-// 机器分享（仅管理员）：把机器分享给普通用户，或取消分享。
-function ShareModal({ apiPath, node, users, multiUserEnabled, domains, records, onRecordsChange, onEvents, onClose, onShared, onUnshared }: { apiPath: (path: string) => string; node: NodeRow; users: AdminUserRow[]; multiUserEnabled: boolean; domains: DomainRow[]; records: DnsRecordRow[]; onRecordsChange: (update: (current: DnsRecordRow[]) => DnsRecordRow[]) => void; onEvents: (events: EventRow[]) => void; onClose: () => void; onShared: (share: { nodeId: string; userId: string; username: string }) => void; onUnshared: (nodeId: string, userId: string) => void }) {
+function DeleteNodeModal({ node, uncertain, records, onCancel, onConfirm }: { node: NodeRow; uncertain: boolean; records: string[]; onCancel: () => void; onConfirm: (pauseDns: boolean) => void }) {
+  const [pauseDns, setPauseDns] = useState(true);
+  const labels = Array.from(new Set(records));
+  return <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onCancel(); }}>
+    <section className="modal" role="alertdialog" aria-modal="true" aria-labelledby="delete-node-title">
+      <button className="modal-close" onClick={onCancel} aria-label="关闭">×</button>
+      <h2 id="delete-node-title">删除节点 {node.name}</h2>
+      <p className="modal-intro">{isBootstrapLockedStatus(node.nyanpassStatus)
+        ? '这个节点尚未完成开机安装。请确认还没有执行脚本，或已经在 VPS 停止安装；删除只清理控制台登记，不会停止或卸载机器上的服务。'
+        : uncertain
+          ? '这个节点存在结果未知的安装。请先到 VPS 确认所有安装进程已经结束；删除会失去晚到回执关联，也不会卸载机器上的服务。'
+          : '会一并删除它的事件和 Nyanpass 登记，不能恢复。这不会卸载 VPS 上的 DDNS 或 Nyanpass 服务。'}</p>
+      <form className="node-form" onSubmit={(event) => { event.preventDefault(); onConfirm(pauseDns && labels.length > 0); }}>
+        {labels.length > 0 && <>
+          <label className="nyanpass-check"><input type="checkbox" checked={pauseDns} onChange={(event) => setPauseDns(event.target.checked)} />同时在阿里云暂停这台机器的解析</label>
+          <p className="form-hint">{labels.join('、')}。暂停后域名不再指向这台机器的旧 IP，记录不会被删除；以后把同一条记录用在其他节点上会自动恢复。已经由其他节点接手的记录不会暂停。</p>
+        </>}
+        <div className="modal-actions"><button type="button" className="ghost-button" onClick={onCancel}>取消</button><button className="primary-button danger">删除节点</button></div>
+      </form>
+    </section>
+  </div>;
+}
+
+// 到期日按浏览器所在时区计算：选中的那一天仍然有效，当天结束时到期。
+function expiryFromDate(value: FormDataEntryValue | null) {
+  const [year, month, day] = String(value ?? '').split('-').map(Number);
+  return year && month && day ? new Date(year, month - 1, day + 1).toISOString() : null;
+}
+
+function lastValidDay(expiresAt: string) {
+  return new Date(Date.parse(expiresAt) - 1);
+}
+
+function dateInputValue(date: Date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+// 日期取决于浏览器的时区和语言：首次渲染（now 为 0，与服务端一致）先不显示，避免两边内容不同。
+function shareLabel(share: ShareRow, now: number) {
+  return share.expiresAt && now ? `${share.username}（${lastValidDay(share.expiresAt).toLocaleDateString()} 到期）` : share.username;
+}
+
+// 机器分享（仅管理员）：把机器分享给普通用户、设置到期日，或取消分享。
+function ShareModal({ apiPath, node, users, multiUserEnabled, domains, records, onRecordsChange, onEvents, onClose, onShared, onExpiryChange, onUnshared }: { apiPath: (path: string) => string; node: NodeRow; users: AdminUserRow[]; multiUserEnabled: boolean; domains: DomainRow[]; records: DnsRecordRow[]; onRecordsChange: (update: (current: DnsRecordRow[]) => DnsRecordRow[]) => void; onEvents: (events: EventRow[]) => void; onClose: () => void; onShared: (share: ShareRow & { nodeId: string }) => void; onExpiryChange: (share: { nodeId: string; userId: string; expiresAt: string | null }) => void; onUnshared: (nodeId: string, userId: string) => void }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const shares = node.sharedWith ?? [];
+  const [today] = useState(() => dateInputValue(new Date()));
   const candidates = users.filter((candidate) => candidate.role === 'user' && candidate.id !== node.ownerId && !shares.some((share) => share.userId === candidate.id));
 
   async function send(method: string, path: string, body?: unknown) {
@@ -1586,12 +1638,28 @@ function ShareModal({ apiPath, node, users, multiUserEnabled, domains, records, 
     if (!userId) return;
     setSaving(true); setError(''); setNotice('');
     try {
-      const { ok, result } = await send('POST', '/api/admin/node-shares', { nodeId: node.id, userId });
+      const { ok, result } = await send('POST', '/api/admin/node-shares', { nodeId: node.id, userId, expiresAt: expiryFromDate(data.get('expiresOn')) });
       if (!ok) { setError(result.error ?? '分享失败'); return; }
-      onShared(result.share as { nodeId: string; userId: string; username: string });
+      onShared(result.share as ShareRow & { nodeId: string });
       if (await assign(userId, data)) form.reset();
     } catch {
       setError('无法确认是否已分享，请刷新页面核对。');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function changeExpiry(event: FormEvent<HTMLFormElement>, target: ShareRow) {
+    event.preventDefault();
+    const expiresAt = expiryFromDate(new FormData(event.currentTarget).get('expiresOn'));
+    setSaving(true); setError(''); setNotice('');
+    try {
+      const { ok, result } = await send('PATCH', '/api/admin/node-shares', { nodeId: node.id, userId: target.userId, expiresAt });
+      if (!ok) { setError(result.error ?? '修改到期日失败'); return; }
+      onExpiryChange(result.share as { nodeId: string; userId: string; expiresAt: string | null });
+      setNotice(expiresAt ? `${target.username} 的分享将在 ${lastValidDay(expiresAt).toLocaleDateString()} 结束时自动取消` : `${target.username} 的分享改为长期有效`);
+    } catch {
+      setError('无法确认到期日是否已修改，请刷新页面核对。');
     } finally {
       setSaving(false);
     }
@@ -1647,17 +1715,18 @@ function ShareModal({ apiPath, node, users, multiUserEnabled, domains, records, 
     <section className="modal" role="dialog" aria-modal="true" aria-labelledby="share-title">
       <button className="modal-close" onClick={onClose} aria-label="关闭" disabled={saving}>×</button>
       <p className="eyebrow cyan">机器分享</p><h2 id="share-title">分享 {node.name}</h2>
-      <p className="modal-intro">被分享的用户可以在这台机器上添加自己的解析和 Nyanpass 实例，并能只读查看机器状态、其他人的实例与解析和全部事件；看不到 root 密码、安装命令和开机脚本，也不能修改或删除机器。机器换 IP 时，他们的解析会自动同步，实例也会随开机脚本一起重装。</p>
+      <p className="modal-intro">被分享的用户可以在这台机器上添加自己的解析和 Nyanpass 实例，并能只读查看机器状态和其他人的实例；看不到你的域名和其他人的解析，也看不到 root 密码、安装命令和开机脚本，不能修改或删除机器。机器换 IP 时，他们的解析会自动同步，实例也会随开机脚本一起重装。</p>
       {!multiUserEnabled && <p className="transport-warning" role="status">多用户模式当前关闭，被分享的用户暂时无法登录；可在「设置」中打开。</p>}
       <div className="share-list">
-        {shares.length ? shares.map((target) => <div className="share-row" key={target.userId}><span>{target.username}{records.filter((record) => record.ownerId === target.userId).map((record) => <small key={record.id}>分配的解析：{[record.recordV4, record.recordV6].filter(Boolean).map((rr) => fqdn(record.domainName, rr as string)).join('、')} <button type="button" className="danger-link" disabled={saving} onClick={() => removeAssigned(record)}>移除</button></small>)}</span><button type="button" className="danger-link" disabled={saving} onClick={() => unshare(target)}>取消分享</button></div>) : <p className="muted-value">还没有分享给任何用户。</p>}
+        {shares.length ? shares.map((target) => <div className="share-row" key={target.userId}><span>{target.username}{records.filter((record) => record.ownerId === target.userId).map((record) => <small key={record.id}>分配的解析：{[record.recordV4, record.recordV6].filter(Boolean).map((rr) => fqdn(record.domainName, rr as string)).join('、')} <button type="button" className="danger-link" disabled={saving} onClick={() => removeAssigned(record)}>移除</button></small>)}</span><form key={target.expiresAt} className="share-expiry" onSubmit={(event) => changeExpiry(event, target)}><label>到期日<input type="date" name="expiresOn" min={today} defaultValue={target.expiresAt ? dateInputValue(lastValidDay(target.expiresAt)) : ''} /></label><button className="edit-link" disabled={saving}>保存</button></form><button type="button" className="danger-link" disabled={saving} onClick={() => unshare(target)}>取消分享</button></div>) : <p className="muted-value">还没有分享给任何用户。</p>}
       </div>
       <form className="node-form domain-form" onSubmit={share}>
         <label>分享给<select name="userId" required defaultValue="" key={candidates.map((candidate) => candidate.id).join()}>{candidates.length ? <><option value="" disabled>选择用户</option>{candidates.map((candidate) => <option key={candidate.id} value={candidate.id}>{candidate.username}</option>)}</> : <option value="">没有可分享的用户，请先在「设置」中添加</option>}</select></label>
+        <label>到期日（可留空）<input type="date" name="expiresOn" min={today} /></label>
         <AssignFields domains={domains} />
         <button className="primary-button" disabled={saving || !candidates.length}>{saving ? '处理中…' : '分享'}</button>
       </form>
-      <p className="form-hint">分配解析可选：用你自己的主域名给对方一条解析（如 jp2.example.com），跟随这台机器的地址自动同步；对方只能查看，不能修改或删除。取消分享时会停止同步并在阿里云上暂停解析。</p>
+      <p className="form-hint">到期日当天仍然有效，当天结束后自动取消分享，效果和手动取消一样；留空表示长期有效。<br />分配解析可选：用你自己的主域名给对方一条解析（如 jp2.example.com），跟随这台机器的地址自动同步；对方只能查看，不能修改或删除。取消分享时会停止同步并在阿里云上暂停解析。</p>
       {shares.length > 0 && <form className="node-form domain-form" onSubmit={assignLater}>
         <label>给已分享的用户分配解析<select name="userId" required>{shares.map((target) => <option key={target.userId} value={target.userId}>{target.username}</option>)}</select></label>
         <AssignFields domains={domains} />

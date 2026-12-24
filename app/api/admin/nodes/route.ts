@@ -20,7 +20,7 @@ import { trustedNyanpassRelease } from '@/lib/nyanpass-release';
 import { dnsOwnershipConflictMessage, findDnsOwnershipConflict, isDnsOwnershipConstraintError } from '@/lib/dns-ownership';
 import { decryptNyanpassCredential } from '@/lib/nyanpass-credential';
 import { reinstallArgs } from '@/lib/reinstall-plan';
-import { dnsLabel, MAX_EXTRA_DNS, sharedDnsTargets } from '@/lib/shared-dns';
+import { clearDnsResume, dnsLabel, MAX_EXTRA_DNS, pauseDnsRecords, sharedDnsTargets } from '@/lib/shared-dns';
 
 export async function POST(request: Request) {
   await ensureSchema();
@@ -143,10 +143,10 @@ export async function POST(request: Request) {
   }
   try {
     await runInTransaction(db, [
-      db.insert(nodes).values({ id, ownerId: user.id, name, region, tokenHash, provider: 'alidns', domainName, recordV4, recordV6, nyanpassStatus: 'awaiting', provisionGeneration, bootstrapPayloadCiphertext, bootstrapDownloadTokenHash, createdAt: now, updatedAt: now }),
+      db.insert(nodes).values({ id, ownerId: user.id, name, region, tokenHash, provider: 'alidns', domainName, recordV4, recordV6, resumeV4: Boolean(recordV4), resumeV6: Boolean(recordV6), nyanpassStatus: 'awaiting', provisionGeneration, bootstrapPayloadCiphertext, bootstrapDownloadTokenHash, createdAt: now, updatedAt: now }),
       ...preparedInstances.map((instance) => db.insert(nyanpassInstances).values({ id: instance.id, nodeId: id, ownerId: user.id, name: instance.name, role: instance.role, panelUrl: instance.panelUrl, status: 'bootstrap', bootstrapGeneration: provisionGeneration, optimize: instance.optimize, createdAt: now, updatedAt: now })),
       db.insert(events).values({ nodeId: id, kind: 'node_created', message: `${user.username} 创建了节点并预配 ${preparedInstances.length} 个 Nyanpass 实例`, createdAt: now }),
-      ...extraDns.map((extra) => db.insert(nodeDnsRecords).values({ ...extra, nodeId: id, ownerId: user.id, assignedBy: null, createdAt: now })),
+      ...extraDns.map((extra) => db.insert(nodeDnsRecords).values({ ...extra, nodeId: id, ownerId: user.id, assignedBy: null, resumeV4: Boolean(extra.recordV4), resumeV6: Boolean(extra.recordV6), createdAt: now })),
     ]);
   } catch (error) {
     if (!isDnsOwnershipConstraintError(error)) throw error;
@@ -386,8 +386,14 @@ export async function PATCH(request: Request) {
     }
 
   const now = new Date();
+  // 只有新填或改过的那一类记录需要恢复解析；另一类可能是在阿里云上手动暂停的，不动。
+  const domainChanged = current.domainName !== domainName;
+  const resume = {
+    A: Boolean(recordV4) && (current.resumeV4 || domainChanged || current.recordV4 !== recordV4),
+    AAAA: Boolean(recordV6) && (current.resumeV6 || domainChanged || current.recordV6 !== recordV6),
+  };
   try {
-    await db.update(nodes).set({ name, domainName, recordV4, recordV6, syncEnabled, updatedAt: now }).where(eq(nodes.id, id));
+    await db.update(nodes).set({ name, domainName, recordV4, recordV6, resumeV4: resume.A, resumeV6: resume.AAAA, syncEnabled, updatedAt: now }).where(eq(nodes.id, id));
   } catch (error) {
     if (!isDnsOwnershipConstraintError(error)) throw error;
     const concurrentOwner = await findDnsOwnershipConflict(db, { domainName, recordV4, recordV6, excludeNodeId: id });
@@ -415,7 +421,8 @@ export async function PATCH(request: Request) {
   if (syncEnabled && domainName) {
     for (const target of targets) {
       if (!target.record || !target.ip) continue;
-      const result = await syncAliDnsRecord(domainName, target.record, target.type, target.ip);
+      const result = await syncAliDnsRecord(domainName, target.record, target.type, target.ip, { enable: resume[target.type] });
+      if (result.ok && resume[target.type]) await clearDnsResume(db, { nodeId: id }, target.type);
       if (!result.ok) warnings.push(`${target.type} 同步失败：${result.error}`);
       const dnsEvent = {
         nodeId: id,
@@ -439,7 +446,8 @@ export async function PATCH(request: Request) {
       if (!ip) continue;
       for (const target of await sharedDnsTargets(db, id, type)) {
         if (target.ownerId !== current.ownerId) continue;
-        const result = await syncAliDnsRecord(target.domainName, target.record, type, ip);
+        const result = await syncAliDnsRecord(target.domainName, target.record, type, ip, { enable: target.resume });
+        if (result.ok && target.resume) await clearDnsResume(db, { recordId: target.id }, type);
         if (!result.ok) warnings.push(`${type} ${target.label} 同步失败：${result.error}`);
         const dnsEvent = {
           nodeId: id,
@@ -482,7 +490,7 @@ export async function DELETE(request: Request) {
   if (operationId === null) return Response.json({ error: '节点正在处理其他操作，请稍后重试删除' }, { status: 409 });
   try {
     await expireProvisionAttempts(db, new Date(), id);
-    const [node] = await db.select({ nyanpassStatus: nodes.nyanpassStatus, provisionAttemptId: nodes.provisionAttemptId }).from(nodes).where(eq(nodes.id, id)).limit(1);
+    const [node] = await db.select().from(nodes).where(eq(nodes.id, id)).limit(1);
     if (!node) return Response.json({ error: '节点不存在' }, { status: 404 });
     if (isBootstrapLocked(node.nyanpassStatus) && searchParams.get('confirmProvisioning') !== 'checked') {
       return Response.json({ error: '节点尚未安全完成开机预配；明确确认脚本未执行或安装进程已停止后才能删除' }, { status: 409 });
@@ -502,11 +510,35 @@ export async function DELETE(request: Request) {
         requiresUncertainConfirmation: true,
       }, { status: 409 });
     }
+    // 解析登记会随节点一起删除，需要先取出来。
+    const extraRecords = searchParams.get('pauseDns') === '1' ? await db.select().from(nodeDnsRecords).where(eq(nodeDnsRecords.nodeId, id)) : [];
     const attemptCondition = node.provisionAttemptId === null ? isNull(nodes.provisionAttemptId) : eq(nodes.provisionAttemptId, node.provisionAttemptId);
     const deleted = await db.delete(nodes).where(and(eq(nodes.id, id), eq(nodes.nyanpassStatus, node.nyanpassStatus), attemptCondition));
     if (!affectedRows(deleted)) return Response.json({ error: '节点开机安装状态已经变化，请刷新后重试' }, { status: 409 });
-    return Response.json({ status: 'ok' });
+    if (searchParams.get('pauseDns') !== '1') return Response.json({ status: 'ok', pausedRecords: 0, warnings: [] });
+    const results = await pauseDnsRecords(node, await recordsToPause(db, node, extraRecords));
+    return Response.json({
+      status: 'ok',
+      pausedRecords: results.filter((result) => result.paused).length,
+      warnings: results.flatMap((result) => result.error ? [`${result.type} ${result.label}：${result.error}`] : []),
+    });
   } finally {
     await releaseNodeOperationLock(db, id, operationId);
   }
+}
+
+// 删除节点后要在阿里云上暂停的解析：主记录、附加域名和被分享用户的解析。
+// - 节点关闭了自动同步时，机器主人的记录可能已经手动指向别处，只暂停仍指向这台机器的；
+// - 同一条记录已经由其他节点管理时（旧节点停用同步、新节点接手），不能暂停。
+async function recordsToPause(db: AppDb, node: typeof nodes.$inferSelect, extraRecords: Array<typeof nodeDnsRecords.$inferSelect>) {
+  const records = [
+    ...(node.domainName ? [{ domainName: node.domainName, recordV4: node.recordV4, recordV6: node.recordV6, onlyIfCurrent: !node.syncEnabled }] : []),
+    ...extraRecords.map(({ domainName, recordV4, recordV6, ownerId }) => ({ domainName, recordV4, recordV6, onlyIfCurrent: !node.syncEnabled && ownerId === node.ownerId })),
+  ];
+  const managedElsewhere = async (domainName: string, recordV4: string | null, recordV6: string | null) => Boolean(await findDnsOwnershipConflict(db, { domainName, recordV4, recordV6 }));
+  return Promise.all(records.map(async (record) => ({
+    ...record,
+    recordV4: record.recordV4 && !await managedElsewhere(record.domainName, record.recordV4, null) ? record.recordV4 : null,
+    recordV6: record.recordV6 && !await managedElsewhere(record.domainName, null, record.recordV6) ? record.recordV6 : null,
+  })));
 }

@@ -33,11 +33,11 @@ test('node editing is authenticated, constrained, audited, and refreshes current
   assert.match(patch, /canAccessNode\(db, user, id\)[\s\S]*status: 404/);
   assert.match(patch, /if \(!id\).*status: 400/);
   assert.match(patch, /if \(!current\).*status: 404/);
-  assert.match(patch, /db\.update\(nodes\)\.set\(\{ name, domainName, recordV4, recordV6, syncEnabled, updatedAt: now \}\)/);
+  assert.match(patch, /db\.update\(nodes\)\.set\(\{ name, domainName, recordV4, recordV6, resumeV4: resume\.A, resumeV6: resume\.AAAA, syncEnabled, updatedAt: now \}\)/);
   assert.match(patch, /domainUsableBy\(db, current\.ownerId, domainName\)/);
   assert.doesNotMatch(patch, /\.set\(\{[^}]*tokenHash/);
   assert.doesNotMatch(patch, /\.set\(\{[^}]*(?:ipv4|ipv6|lastSeenAt|createdAt)/);
-  assert.match(patch, /syncAliDnsRecord\(domainName, target\.record, target\.type, target\.ip\)/);
+  assert.match(patch, /syncAliDnsRecord\(domainName, target\.record, target\.type, target\.ip, \{ enable: resume\[target\.type\] \}\)/);
   assert.match(patch, /kind: 'node_updated'/);
   assert.match(patch, /acquireNodeOperationLock\(db, id\)/);
   assert.match(patch, /finally \{[\s\S]*releaseNodeOperationLock\(db, id, operationId\)/);

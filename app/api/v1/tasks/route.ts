@@ -9,6 +9,7 @@ import { decryptNyanpassCredential } from '@/lib/nyanpass-credential';
 import { acquireNodeOperationLock, releaseNodeOperationLock } from '@/lib/node-operation-lock';
 import { reinstallArgs, upsertReinstallInstance } from '@/lib/reinstall-plan';
 import { trustedNyanpassRelease } from '@/lib/nyanpass-release';
+import { recordNyanpassServices } from '@/lib/nyanpass-service';
 import { bearerToken, newAgentToken, sha256 } from '@/lib/security';
 import { cleanText } from '@/lib/validation';
 import { expireProvisionAttempts, isBootstrapLocked } from '@/lib/provision-lifecycle';
@@ -49,6 +50,7 @@ export async function GET(request: Request) {
   // terminal outcome; the machine-side flock is a second serialization layer.
   const [provisionState] = await db.select({ status: nodes.nyanpassStatus }).from(nodes).where(eq(nodes.id, node.id)).limit(1);
   if (provisionState && isBootstrapLocked(provisionState.status)) return idleResponse();
+  await recordNyanpassServices(db, node.id, request.headers.get('x-nyanpass-services'), now, node.lastTaskPollAt);
 
   const [alreadyRunning] = await db.select({ id: agentTasks.id }).from(agentTasks)
     .where(and(eq(agentTasks.nodeId, node.id), eq(agentTasks.status, 'running'))).limit(1);

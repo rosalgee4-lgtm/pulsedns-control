@@ -53,6 +53,9 @@ export const nodes = mysqlTable('nodes', {
   recordV4: varchar('record_v4', { length: 253 }),
   recordV6: varchar('record_v6', { length: 253 }),
   syncEnabled: boolean('sync_enabled').notNull().default(true),
+  // 新填的主记录首次同步成功前为 true：记录可能是之前删除节点时暂停的，同步时一并恢复解析。
+  resumeV4: boolean('resume_v4').notNull().default(false),
+  resumeV6: boolean('resume_v6').notNull().default(false),
   ipv4: varchar('ipv4', { length: 15 }),
   ipv6: varchar('ipv6', { length: 45 }),
   agentVersion: varchar('agent_version', { length: 30 }),
@@ -148,6 +151,9 @@ export const nyanpassInstances = mysqlTable('nyanpass_instances', {
   activeTaskId: varchar('active_task_id', { length: 36 }),
   syncError: text('sync_error'),
   lastReportedAt: timestamp('last_reported_at'),
+  // 探针上报的服务运行状态；suspect = 刚发现没有运行，持续一分钟后才算 stopped。为空表示探针版本还不会上报。
+  serviceState: varchar('service_state', { length: 8, enum: ['running', 'suspect', 'stopped'] }),
+  serviceChangedAt: timestamp('service_changed_at'),
   createdAt: timestamp('created_at').notNull(),
   updatedAt: timestamp('updated_at').notNull(),
 }, (table) => [
@@ -162,6 +168,8 @@ export const nyanpassInstances = mysqlTable('nyanpass_instances', {
 export const nodeShares = mysqlTable('node_shares', {
   nodeId: varchar('node_id', { length: 36 }).notNull().references(() => nodes.id, { onDelete: 'cascade' }),
   userId: varchar('user_id', { length: 36 }).notNull().references(() => users.id, { onDelete: 'cascade' }),
+  // 到期后由后台检查自动取消分享；为空表示长期有效。
+  expiresAt: timestamp('expires_at'),
   createdAt: timestamp('created_at').notNull(),
 }, (table) => [
   primaryKey({ columns: [table.nodeId, table.userId] }),
@@ -179,6 +187,9 @@ export const nodeDnsRecords = mysqlTable('node_dns_records', {
   recordV6: varchar('record_v6', { length: 253 }),
   // 管理员分享机器时分配给对方的解析：记录分配人，被分享用户只能查看，不能修改或删除。
   assignedBy: varchar('assigned_by', { length: 36 }),
+  // 与 nodes.resumeV4 / resumeV6 相同：首次同步成功前为 true。
+  resumeV4: boolean('resume_v4').notNull().default(false),
+  resumeV6: boolean('resume_v6').notNull().default(false),
   createdAt: timestamp('created_at').notNull(),
   dnsV4Key: varchar('dns_v4_key', { length: 510 }).generatedAlwaysAs(sql`(case when \`record_v4\` is not null then concat(\`domain_name\`, '|', \`record_v4\`) end)`, { mode: 'stored' }),
   dnsV6Key: varchar('dns_v6_key', { length: 510 }).generatedAlwaysAs(sql`(case when \`record_v6\` is not null then concat(\`domain_name\`, '|', \`record_v6\`) end)`, { mode: 'stored' }),

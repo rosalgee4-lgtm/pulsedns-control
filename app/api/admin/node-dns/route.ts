@@ -7,7 +7,7 @@ import { syncAliDnsRecord } from '@/lib/alidns';
 import { dnsOwnershipConflictMessage, findDnsOwnershipConflict } from '@/lib/dns-ownership';
 import { acquireNodeOperationLock, releaseNodeOperationLock } from '@/lib/node-operation-lock';
 import { canAccessNode, domainUsableBy, isSharedWith, nodeOwner } from '@/lib/ownership';
-import { countOwnerDnsRecords, dnsLabel, MAX_EXTRA_DNS } from '@/lib/shared-dns';
+import { clearDnsResume, countOwnerDnsRecords, dnsLabel, MAX_EXTRA_DNS } from '@/lib/shared-dns';
 import { cleanText, normalizeDnsRr, normalizeDomainName, validDnsRr, validDomainName } from '@/lib/validation';
 
 // 共享机器上的解析：被分享的用户用自己的主域名与阿里云账号，把记录指向这台机器；机器换 IP 时自动同步。
@@ -59,7 +59,7 @@ export async function POST(request: Request) {
     const id = crypto.randomUUID();
     const now = new Date();
     try {
-      await db.insert(nodeDnsRecords).values({ id, nodeId, ownerId: owner.id, domainName, recordV4, recordV6, assignedBy, createdAt: now });
+      await db.insert(nodeDnsRecords).values({ id, nodeId, ownerId: owner.id, domainName, recordV4, recordV6, assignedBy, resumeV4: Boolean(recordV4), resumeV6: Boolean(recordV6), createdAt: now });
     } catch (error) {
       if (isDuplicateKeyError(error)) return Response.json({ error: '该主机记录刚刚被其他解析占用，请刷新后重试' }, { status: 409 });
       throw error;
@@ -81,9 +81,10 @@ export async function POST(request: Request) {
     for (const target of [{ type: 'A' as const, record: recordV4, ip: node?.ipv4 ?? null }, { type: 'AAAA' as const, record: recordV6, ip: node?.ipv6 ?? null }]) {
       if (paused || !target.record || !target.ip) continue;
       const label = dnsLabel(domainName, target.record);
-      // 之前取消分享时可能在阿里云上暂停过，重新添加时一并恢复解析。
+      // 之前取消分享或删除节点时可能在阿里云上暂停过，重新添加时一并恢复解析；没有成功的留给探针上报时再试。
       const result = await syncAliDnsRecord(domainName, target.record, target.type, target.ip, { enable: true });
-      if (!result.ok) warnings.push(`${target.type} 同步失败：${result.error}`);
+      if (result.ok) await clearDnsResume(db, { recordId: id }, target.type);
+      else warnings.push(`${target.type} 同步失败：${result.error}`);
       const dnsEvent = {
         nodeId,
         level: result.ok ? 'info' : 'error',

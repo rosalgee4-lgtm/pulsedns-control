@@ -66,11 +66,11 @@ test('only the admin can share a machine, and only with normal users who do not 
   assert.equal((await view(tenant)).nodes.length, 0, 'not shared yet');
   const shared = await json(await sharesRoute.POST(api(url, 'POST', { nodeId, userId: tenantUser.id }, adminCookie)));
   assert.equal(shared.status, 201);
-  assert.deepEqual(shared.body.share, { nodeId, userId: tenantUser.id, username: 'tenant' });
+  assert.deepEqual(shared.body.share, { nodeId, userId: tenantUser.id, username: 'tenant', expiresAt: null });
   assert.equal((await sharesRoute.POST(api(url, 'POST', { nodeId, userId: tenantUser.id }, adminCookie))).status, 409);
 
   const adminView = await view(adminCookie);
-  assert.deepEqual(adminView.nodes.find((node) => node.id === nodeId).sharedWith, [{ userId: tenantUser.id, username: 'tenant' }]);
+  assert.deepEqual(adminView.nodes.find((node) => node.id === nodeId).sharedWith, [{ userId: tenantUser.id, username: 'tenant', expiresAt: null }]);
 });
 
 test('the shared user sees the machine and everything on it read-only, but no install secrets', async () => {

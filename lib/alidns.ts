@@ -66,27 +66,28 @@ export async function syncAliDnsRecord(domainName: string, rr: string, type: Dns
 
     const current = matching[0];
     const paused = (current.Status ?? '').toUpperCase() === 'DISABLE';
-    if (options.enable && paused) {
-      await callAliDns(credentials, 'SetDomainRecordStatus', { RecordId: current.RecordId, Status: 'Enable' });
+    const resuming = options.enable && paused;
+    if (current.Value !== value) {
+      await callAliDns(credentials, 'UpdateDomainRecord', {
+        RecordId: current.RecordId,
+        RR: rr,
+        Type: type,
+        Value: value,
+        TTL: '600',
+        Line: 'default',
+      });
     }
-    if (current.Value === value) return options.enable && paused ? { ok: true, updated: true } as const : { ok: true, unchanged: true } as const;
-
-    await callAliDns(credentials, 'UpdateDomainRecord', {
-      RecordId: current.RecordId,
-      RR: rr,
-      Type: type,
-      Value: value,
-      TTL: '600',
-      Line: 'default',
-    });
-    return { ok: true, updated: true } as const;
+    // 先改地址再恢复解析，避免恢复后短暂指向旧机器。
+    if (resuming) await callAliDns(credentials, 'SetDomainRecordStatus', { RecordId: current.RecordId, Status: 'Enable' });
+    return current.Value === value && !resuming ? { ok: true, unchanged: true } as const : { ok: true, updated: true } as const;
   } catch (error) {
     return { ok: false, error: formatAliDnsError(error) } as const;
   }
 }
 
 // 在阿里云上暂停一条解析（不删除）。记录不存在时视为成功。
-export async function pauseAliDnsRecord(domainName: string, rr: string, type: DnsType) {
+// onlyValue：只暂停仍指向这个地址的记录（面板没有在同步、可能已被手动改到别处时使用）。
+export async function pauseAliDnsRecord(domainName: string, rr: string, type: DnsType, options: { onlyValue?: string } = {}) {
   try {
     const credentials = await domainCredentials(await getDb(), domainName);
     const listed = await callAliDns(credentials, 'DescribeDomainRecords', {
@@ -102,6 +103,7 @@ export async function pauseAliDnsRecord(domainName: string, rr: string, type: Dn
     let paused = 0;
     for (const record of matching) {
       if ((record.Status ?? '').toUpperCase() === 'DISABLE') continue;
+      if (options.onlyValue !== undefined && record.Value !== options.onlyValue) continue;
       await callAliDns(credentials, 'SetDomainRecordStatus', { RecordId: record.RecordId, Status: 'Disable' });
       paused += 1;
     }

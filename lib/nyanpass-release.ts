@@ -10,12 +10,12 @@ export type TrustedNyanpassRelease = {
 
 export const DEFAULT_NYANPASS_RELEASE: TrustedNyanpassRelease = {
   installerUrl: 'https://dl.nyafw.com/download/nyanpass-install.sh',
-  installerSha256: 'ece867743399c6a4c262ca31292b79d81a97b0a6efa98ef309f75fdd3e5ca624',
-  binaryBaseUrl: 'https://dl.nyafw.com/download/zf-nc20260412',
-  binaryRelease: '0e6b2dce-7547-4b51-ab4f-36a45b92649a',
-  binaryAmd64Sha256: 'dcd751c7cb6efbe4c28fe35e026b312e01935a7dc81cb5a37386d67c2539da95',
-  binaryAmd64v3Sha256: '46b6c894a37b606888f491c6273a6a1d0cec4a176e7760c4ffb9b3c89c921a24',
-  binaryArm64Sha256: '06a97fb08e5e3579e3b8e92e5c6d17a60edee6c6c77fb0274d35cf378898b365',
+  installerSha256: '1e1bf1708bd1f1b1d46e778a3f88d8858202fac9103c2af05961f6b478e1aef2',
+  binaryBaseUrl: 'https://dl.nyafw.com/download/zf-nc20261217',
+  binaryRelease: '28a531cb-09de-48f4-bd3e-a973daa23559',
+  binaryAmd64Sha256: '48aad7dcc420614e611c7e60e46b813f956242c971bec7444b40b6e9af15b841',
+  binaryAmd64v3Sha256: 'e75bf0ab886872cb9bd5d1db76b872f7e23264582db2e4383f1f67471e960563',
+  binaryArm64Sha256: '588692357053a753bb4b9ba00ac1ba4bcfacee2d5cdcb656fc1e9babf93f912e',
 };
 
 export async function trustedNyanpassRelease(): Promise<TrustedNyanpassRelease> {

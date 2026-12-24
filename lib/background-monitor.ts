@@ -1,10 +1,11 @@
-import { getDb } from '@/db';
+import { getDb, type AppDb } from '@/db';
 import { ensureSchema } from '@/db/init';
 import { sweepNodePresence, type PresenceSuspects } from '@/lib/node-presence';
+import { expireNodeShares } from '@/lib/node-shares';
 import { dispatchNotifications, latestEventId } from '@/lib/notifications';
 import { expireProvisionAttempts } from '@/lib/provision-lifecycle';
 
-// 面板进程里的定时检查：判定机器离线 / 恢复、让安装超时及时落成事件，然后发送通知。
+// 面板进程里的定时检查：判定机器离线 / 恢复、让安装超时及时落成事件、取消到期的分享，然后发送通知。
 
 const TICK_MS = 15_000;
 // 两次检查间隔过长说明进程或数据库中断过，重新观察可疑机器。
@@ -21,18 +22,18 @@ export function createMonitor() {
 
   return async function tick(now = new Date()) {
     if (now.getTime() - lastTickAt > MAX_TICK_GAP_MS) suspects.clear();
+    let db: AppDb;
     try {
       await ensureSchema();
-      const db = await getDb();
+      db = await getDb();
       await sweepNodePresence(db, suspects, now);
       await expireProvisionAttempts(db, now);
       lastTickAt = now.getTime();
 
       const uptoId = visibleEventId;
       visibleEventId = await latestEventId(db);
-      if (uptoId === null) return;
       const blocked = backoff && now.getTime() < backoff.until ? backoff.config : undefined;
-      const outcome = await dispatchNotifications(db, uptoId, now, blocked);
+      const outcome = uptoId === null ? { status: 'idle' as const } : await dispatchNotifications(db, uptoId, now, blocked);
       if (outcome.status === 'sent') backoff = null;
       if (outcome.status === 'failed') {
         const failures = backoff?.config === outcome.config ? backoff.failures + 1 : 1;
@@ -43,6 +44,8 @@ export function createMonitor() {
       suspects.clear();
       throw error;
     }
+    // 暂停解析要访问阿里云，可能较慢，放在最后；失败不影响离线判定和通知，下一轮再试。
+    await expireNodeShares(db, now);
   };
 }
 

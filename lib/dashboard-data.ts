@@ -31,7 +31,7 @@ export async function listNodes(db: AppDb, user: CurrentUser) {
     .innerJoin(users, eq(nodes.ownerId, users.id)).where(ownedBy(db, user)).orderBy(desc(nodes.createdAt));
   // 管理员看到每台机器分享给了谁；被分享的用户只知道这台机器是共享给自己的。
   const shares = user.role === 'admin' && rows.length
-    ? await db.select({ nodeId: nodeShares.nodeId, userId: nodeShares.userId, username: users.username })
+    ? await db.select({ nodeId: nodeShares.nodeId, userId: nodeShares.userId, username: users.username, expiresAt: nodeShares.expiresAt })
       .from(nodeShares).innerJoin(users, eq(nodeShares.userId, users.id)).orderBy(asc(users.username))
     : [];
   return rows.map(({ node, ownerName }) => {
@@ -43,7 +43,7 @@ export async function listNodes(db: AppDb, user: CurrentUser) {
       ...hiddenDns,
       ownerName,
       sharedWithMe,
-      sharedWith: shares.filter((share) => share.nodeId === node.id).map(({ userId, username }) => ({ userId, username })),
+      sharedWith: shares.filter((share) => share.nodeId === node.id).map(({ userId, username, expiresAt }) => ({ userId, username, expiresAt: expiresAt?.toISOString() ?? null })),
     };
   });
 }
@@ -86,6 +86,9 @@ export async function listInstances(db: AppDb, user: CurrentUser) {
     activeTaskId: nyanpassInstances.activeTaskId,
     configRevision: nyanpassInstances.configRevision,
     credentialCiphertext: nyanpassInstances.credentialCiphertext,
+    serviceState: nyanpassInstances.serviceState,
+    serviceChangedAt: nyanpassInstances.serviceChangedAt,
+    offlineSince: nodes.offlineSince,
     taskStatus: agentTasks.status,
     taskCreatedAt: agentTasks.updatedAt,
     taskClaimedAt: agentTasks.claimedAt,
@@ -96,7 +99,8 @@ export async function listInstances(db: AppDb, user: CurrentUser) {
     .leftJoin(agentTasks, eq(nyanpassInstances.activeTaskId, agentTasks.id))
     .where(ownedBy(db, user))
     .orderBy(desc(nyanpassInstances.createdAt));
-  return rows.map(instanceResponse);
+  // 机器离线时服务状态已经过时，按未知处理。
+  return rows.map(({ offlineSince, ...row }) => instanceResponse(offlineSince ? { ...row, serviceState: null } : row));
 }
 
 export const EVENT_PAGE_SIZE = 100;
@@ -138,10 +142,14 @@ export function instanceResponse(instance: {
   taskCreatedAt: Date | null;
   taskClaimedAt: Date | null;
   taskLeaseExpiresAt: Date | null;
+  serviceState?: typeof nyanpassInstances.$inferSelect['serviceState'];
+  serviceChangedAt?: Date | null;
 }) {
   const { credentialCiphertext, ...safeInstance } = instance;
   return {
     ...safeInstance,
+    serviceState: instance.serviceState ?? null,
+    serviceChangedAt: instance.serviceChangedAt?.toISOString() ?? null,
     hasCredential: instance.hasCredential ?? Boolean(credentialCiphertext),
     nodeName: instance.nodeName ?? '已删除节点',
     lastReportedAt: instance.lastReportedAt?.toISOString() ?? null,

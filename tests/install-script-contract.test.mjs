@@ -431,14 +431,14 @@ test('Nyanpass installation downloads from the official origin and does not pin 
   const install = body('install_nyanpass_once');
   const installerDownload = install.indexOf('"$NYANPASS_INSTALL_URL" -o "$installer"');
   const installerSyntax = install.indexOf('bash -n "$installer"');
-  const binaryDownload = install.indexOf('"$NYANPASS_BINARY_URL" -o "$archive"');
-  const archiveCheck = install.indexOf('verify_nyanpass_archive "$archive" "$extract_dir"');
+  const binaryDownload = install.indexOf('download_nyanpass_binary "$archive" "$extract_dir"');
   const stage = install.indexOf('stage_nyanpass_binary');
   const startScript = install.indexOf('write_nyanpass_start_script');
   const execute = install.indexOf('NO_DOWNLOAD=1 timeout --kill-after=30s');
   assert.ok(installerDownload >= 0 && installerDownload < installerSyntax);
-  assert.ok(installerSyntax < binaryDownload && binaryDownload < archiveCheck);
-  assert.ok(archiveCheck < stage && stage < startScript && startScript < execute);
+  assert.ok(installerSyntax < binaryDownload && binaryDownload < stage);
+  assert.ok(stage < startScript && startScript < execute);
+  assert.match(body('download_nyanpass_binary'), /-o "\$archive"[\s\S]*verify_nyanpass_archive "\$archive" "\$extract_dir"/);
   assert.match(install, /OPTIMIZE="\$optimize_env"/);
   assert.match(source, /validate_nyanpass_release_manifest\(\)/);
   assert.match(source, /PULSEDNS_NYANPASS_INSTALLER_SHA256/);

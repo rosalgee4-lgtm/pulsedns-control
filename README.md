@@ -66,16 +66,17 @@ AccessKey ID 与 Secret 用 `PULSEDNS_TASK_ENCRYPTION_KEY` 派生的 AES-GCM 密
 
 ### RAM 子账号需要的权限
 
-根据阿里云文档《云解析 DNS · RAM 权限策略的操作资源和条件》以及各接口文档的授权信息，PulseDNS 只调用下面 4 个接口：
+根据阿里云文档《云解析 DNS · RAM 权限策略的操作资源和条件》以及各接口文档的授权信息，PulseDNS 只调用下面 5 个接口：
 
 | 接口 | RAM 操作 | 用途 | 资源 |
 | --- | --- | --- | --- |
 | DescribeDomainRecords | `alidns:DescribeDomainRecords` | 查询主机记录；保存主域名时校验 | `acs:alidns::{账号ID}:domain/{域名}`，可按域名授权 |
 | AddDomainRecord | `alidns:AddDomainRecord` | 记录不存在时新建 A / AAAA | `acs:alidns::{账号ID}:domain/{域名}`，可按域名授权 |
 | UpdateDomainRecord | `alidns:UpdateDomainRecord` | IP 变化时更新记录 | 文档给出的格式是 `acs:alidns::{账号ID}:domain/{#domainId}` |
+| SetDomainRecordStatus | `alidns:SetDomainRecordStatus` | 取消分享、分享到期、删除节点时暂停解析；重新使用时恢复 | `acs:alidns::{账号ID}:domain/{域名}`，可按域名授权 |
 | DescribeDomains | `alidns:DescribeDomains` | 仅在添加或更换 Key 时校验 Key（可选） | 只能授权 `*` |
 
-前三个是必需的。`DescribeDomains` 不授权也能用：面板遇到它被拒绝时会继续把 Key 视为有效。建议给 RAM 用户只授予下面的自定义策略，把 `example.com` 换成你的主域名，多个域名写多行：
+前四个是必需的（缺少 `SetDomainRecordStatus` 时同步正常，但暂停和恢复解析会失败）。`DescribeDomains` 不授权也能用：面板遇到它被拒绝时会继续把 Key 视为有效。建议给 RAM 用户只授予下面的自定义策略，把 `example.com` 换成你的主域名，多个域名写多行：
 
 ```json
 {
@@ -83,7 +84,7 @@ AccessKey ID 与 Secret 用 `PULSEDNS_TASK_ENCRYPTION_KEY` 派生的 AES-GCM 密
   "Statement": [
     {
       "Effect": "Allow",
-      "Action": ["alidns:DescribeDomainRecords", "alidns:AddDomainRecord", "alidns:UpdateDomainRecord"],
+      "Action": ["alidns:DescribeDomainRecords", "alidns:AddDomainRecord", "alidns:UpdateDomainRecord", "alidns:SetDomainRecordStatus"],
       "Resource": ["acs:alidns:*:*:domain/example.com"]
     }
   ]
@@ -105,7 +106,10 @@ AccessKey ID 与 Secret 用 `PULSEDNS_TASK_ENCRYPTION_KEY` 派生的 AES-GCM 密
   - 看不到 root 密码、安装命令和开机脚本，也不能修改或删除机器。
 
   每个人只能修改自己添加的实例和解析，管理员可以修改全部。Spot 换机后，被分享用户的解析会随探针上报自动改到新 IP，他们同步成功过的实例也会随开机脚本一起重装。管理员分享时还可以用自己的主域名给对方「分配解析」（例如自己用 jp1.a.com，分给对方 jp2.b.com），也可以之后在分享弹窗里给已分享的用户分配；分配的解析和机器自己的记录一样跟随探针上报自动同步，对方能看到但不能修改或删除，管理员可以随时移除（移除只停止同步）。取消分享会一并移除该用户在这台机器上的实例登记和全部解析（包括管理员分配的和对方自己添加的）：实例不再随换机重装；解析停止同步，并在阿里云上把这些记录设为「暂停」（不删除）。暂停失败时仍会取消分享，弹窗和事件记录会列出需要到阿里云控制台手动暂停的记录。之后重新分配同一条解析时会自动恢复解析。当前机器上已安装的服务不会被卸载。实例正在等待或执行同步时不能取消分享。
+- **分享到期**：分享时可以填到期日，之后也能在分享弹窗里修改或清空。到期日当天仍然有效，当天结束（按管理员浏览器的时区）后面板自动取消分享，效果和手动取消一样：移除对方在这台机器上的实例登记和解析，解析在阿里云上暂停。对方有实例正在同步时，等同步结束再取消。暂停失败会在事件日志里记为错误，需要到阿里云控制台手动暂停。
+- **删除节点时暂停解析**：删除确认框里默认勾选「同时在阿里云暂停这台机器的解析」，会暂停它的主记录、附加域名和被分享用户的解析，避免域名继续指向已经释放的 IP；记录不会被删除。已经由其他节点接手的记录不会暂停；节点关闭了自动同步时，只暂停仍指向这台机器 IP 的记录；机器从没上报过对应类型的地址时也不会动它。以后把同一条记录用在其他节点上，首次同步时自动恢复解析。
 - **机器离线判定**：探针约每 10 秒联系一次面板，超过 10 分钟没有任何联系的机器显示红色「离线」和最后联系时间，恢复联系后自动变回「在线」，两次变化都记入事件。正在开机安装或同步 Nyanpass 的机器不会误判；面板刚重启或数据库中断过时，会先重新观察 2 分钟再判定。v0.7 及更早、只上报地址的探针按 30 分钟判定。
+- **Nyanpass 运行状态**：v0.9.3 起的探针每次轮询都会上报本机 Nyanpass 服务是否在运行。安装成功的实例显示「运行中」；服务停止、反复崩溃重启（每次撑不过 20 秒）或已被删除，并持续约 1 分钟后，显示红色「已停止运行」并记入事件，恢复后自动变回。只检查机器上的服务进程，不检查它在 Nyanpass 面板里是否在线；旧探针和离线的机器仍显示「同步成功」。
 - **Telegram 通知**：管理员在「设置 → Telegram 通知」填机器人 Token 和聊天 ID，保存时会先发一条测试消息，发送成功才保存。之后机器离线与恢复、换 IP、解析失败与恢复、开机安装失败或结果未知时发消息，包含面板上的所有机器；普通用户没有这个设置，也收不到通知。
   - 建机器人：在 Telegram 找 @BotFather 发送 `/newbot` 拿到 Token，再给自己的机器人发一条消息（发到群里则先把机器人拉进群），聊天 ID 可用 @userinfobot 查看。
   - 面板服务器必须能访问 `api.telegram.org`。Token 用 `PULSEDNS_TASK_ENCRYPTION_KEY` 加密保存，页面只显示打码后的内容。
@@ -309,7 +313,7 @@ DELETE FROM sessions;
 
 ### Nyanpass 可信发布清单
 
-从 v0.9.2 起，Nyanpass 官方安装器和二进制**不再校验 SHA-256**：上游更新安装脚本后，固定的校验值会让所有新装和换机重装失败。现在只要求从 `https://dl.nyafw.com/download/` 官方 HTTPS 地址下载，并检查脚本语法和压缩包结构。二进制仍按主控注入的发布地址下载；清单里的摘要字段只为兼容旧探针保留（仍要求是 64 位小写十六进制），新探针不再用它校验下载的文件。上游轮换二进制发布后，可在 `.env` 设置 `PULSEDNS_NYANPASS_INSTALLER_URL`、`PULSEDNS_NYANPASS_INSTALLER_SHA256`、`PULSEDNS_NYANPASS_BINARY_BASE_URL`、`PULSEDNS_NYANPASS_BINARY_RELEASE`、`PULSEDNS_NYANPASS_BINARY_AMD64_SHA256`、`PULSEDNS_NYANPASS_BINARY_AMD64V3_SHA256`、`PULSEDNS_NYANPASS_BINARY_ARM64_SHA256`，然后执行 `docker compose up -d`。主控只接受 `https://dl.nyafw.com/download/` 官方路径、UUIDv4 发布 ID 和小写 64 位摘要；配置错误时会停止生成新节点配置。
+从 v0.9.2 起，Nyanpass 官方安装器和二进制**不再校验 SHA-256**：上游更新安装脚本后，固定的校验值会让所有新装和换机重装失败。现在只要求从 `https://dl.nyafw.com/download/` 官方 HTTPS 地址下载，并检查脚本语法和压缩包结构。从 v0.9.3 起，每次安装、同步实例和 Spot 换机重装都会先读取官方的 `rel_nodeclient_linux_<架构>.txt`，**安装官方当时的最新版**（与官方安装脚本的取法相同）；最新版查询、下载或解压失败时，才退回下面这份清单记录的备用版本。已经装好的实例不会自动更新。清单里的摘要字段只为兼容旧探针保留（仍要求是 64 位小写十六进制）。需要更换备用版本时，可在 `.env` 设置 `PULSEDNS_NYANPASS_INSTALLER_URL`、`PULSEDNS_NYANPASS_INSTALLER_SHA256`、`PULSEDNS_NYANPASS_BINARY_BASE_URL`、`PULSEDNS_NYANPASS_BINARY_RELEASE`、`PULSEDNS_NYANPASS_BINARY_AMD64_SHA256`、`PULSEDNS_NYANPASS_BINARY_AMD64V3_SHA256`、`PULSEDNS_NYANPASS_BINARY_ARM64_SHA256`，然后执行 `docker compose up -d`。主控只接受 `https://dl.nyafw.com/download/` 官方路径、UUIDv4 发布 ID 和小写 64 位摘要；配置错误时会停止生成新节点配置。
 
 ## 探针安装与菜单
 
@@ -322,7 +326,7 @@ DELETE FROM sessions;
 界面生成的命令包含真实节点参数和当前发布摘要；下面只演示结构，不要直接执行占位符：
 
 ```bash
-wget -O '/root/aws-jp_c6in_install.sh' 'https://raw.githubusercontent.com/rosalgee4-lgtm/pulsedns-control/57209e493dcd0302bd93565a81461ff78c040c91/public/install.sh' && echo '781397b69eccd4bc82a6ab6d2cfc3bb9af4e9f6cfee3c92d04dbe1a221cf7aea  /root/aws-jp_c6in_install.sh' | sha256sum -c - && chmod +x '/root/aws-jp_c6in_install.sh' && bash '/root/aws-jp_c6in_install.sh' probe '<节点参数>' 'c6in'
+wget -O '/root/aws-jp_c6in_install.sh' 'https://raw.githubusercontent.com/rosalgee4-lgtm/pulsedns-control/ff9039daddc7d94bce2690f85ad20e800ec0fe52/public/install.sh' && echo '0f21871422249959d906bac5be01bd24ba375527e32526d2b1a7adada404803c  /root/aws-jp_c6in_install.sh' | sha256sum -c - && chmod +x '/root/aws-jp_c6in_install.sh' && bash '/root/aws-jp_c6in_install.sh' probe '<节点参数>' 'c6in'
 ```
 
 公共安装器会把接口返回的配置数据校验后以 `0600` 缓存为 `/root/pulsedns_<节点ID>_bootstrap.config`，并把通过 SHA-256 校验的同一固定安装器以 `0700` 缓存为 `/root/pulsedns_<节点ID>_installer.sh`；接口不会生成或返回另一份 Shell 脚本。开机启动器显式设置 `PATH`，首次执行即把自身原子复制到 `/var/lib/cloud/scripts/per-boot/`，并使用独立的 `_entrypoint.sh` 缓存，避免与安装器缓存互相覆盖。如果本次开机未完成，下次开机会再次调用；当前代次完成并成功恢复 `ddns-monitor` 后，敏感缓存与 per-boot 副本会被删除，仅清理包含本节点参数的 cloud-init 本地 user-data，不清理无关启动内容。
@@ -343,8 +347,8 @@ umask 077
 (
   tmp="$(mktemp)" &&
   trap 'rm -f "$tmp"' EXIT &&
-  curl --proto '=https' --proto-redir '=https' -fLSs https://raw.githubusercontent.com/rosalgee4-lgtm/pulsedns-control/57209e493dcd0302bd93565a81461ff78c040c91/public/install.sh -o "$tmp" &&
-  printf '%s  %s\n' '781397b69eccd4bc82a6ab6d2cfc3bb9af4e9f6cfee3c92d04dbe1a221cf7aea' "$tmp" | sha256sum -c - &&
+  curl --proto '=https' --proto-redir '=https' -fLSs https://raw.githubusercontent.com/rosalgee4-lgtm/pulsedns-control/ff9039daddc7d94bce2690f85ad20e800ec0fe52/public/install.sh -o "$tmp" &&
+  printf '%s  %s\n' '0f21871422249959d906bac5be01bd24ba375527e32526d2b1a7adada404803c' "$tmp" | sha256sum -c - &&
   grep -Fq '# PulseDNS / 原 DDNS 脚本兼容安装器' "$tmp" &&
   bash -n "$tmp" &&
   bash "$tmp"
@@ -412,8 +416,8 @@ HTTP 面板上的“复制下载并运行命令”和“复制开机脚本”按
 (
   tmp="$(mktemp)" &&
   trap 'rm -f "$tmp"' EXIT &&
-  curl --proto '=https' --proto-redir '=https' -fLSs https://raw.githubusercontent.com/rosalgee4-lgtm/pulsedns-control/57209e493dcd0302bd93565a81461ff78c040c91/public/update.sh -o "$tmp" &&
-  printf '%s  %s\n' 'bd6682523319a3551d236ccecc8c081bde2b43683b92b347db632c35cf7fcc46' "$tmp" | sha256sum -c - &&
+  curl --proto '=https' --proto-redir '=https' -fLSs https://raw.githubusercontent.com/rosalgee4-lgtm/pulsedns-control/ff9039daddc7d94bce2690f85ad20e800ec0fe52/public/update.sh -o "$tmp" &&
+  printf '%s  %s\n' '3366b15e9ce6308d87106bc7f989cc89284b64b678107d6badc4a0a73590c814' "$tmp" | sha256sum -c - &&
   bash "$tmp"
 )
 ```
