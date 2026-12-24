@@ -9,7 +9,7 @@ set -euo pipefail
 export LANG=C.UTF-8
 export LC_ALL=C.UTF-8
 
-VERSION="0.9.2"
+VERSION="0.9.3"
 SERVER_URL="${SERVER_URL:-}"
 TOKEN="${TOKEN:-}"
 ROOT_PASSWORD="${ROOT_PASSWORD:-}"
@@ -56,18 +56,19 @@ BOOTSTRAP_LOG_FILE="/var/log/pulsedns-bootstrap.log"
 PROBE_INSTALLER_URL=""
 PROBE_INSTALLER_SHA256=""
 EXPECTED_PROBE_INSTALLER_URL_RE='^https://raw\.githubusercontent\.com/rosalgee4-lgtm/pulsedns-control/[0-9a-f]{40}/public/install\.sh$'
-MONITOR_DOWNLOAD_URL="https://raw.githubusercontent.com/rosalgee4-lgtm/pulsedns-control/50d60f7db081b935a782c08f10283bd260193004/public/monitor.sh"
-MONITOR_SHA256="9a6f92a221543582fdb1ed7d89b3643de6f427ec53a0e5ae2c7061c27012e52e"
+MONITOR_DOWNLOAD_URL="https://raw.githubusercontent.com/rosalgee4-lgtm/pulsedns-control/c0e2fe0baea16ff924f919dac1fec66983df80e1/public/monitor.sh"
+MONITOR_SHA256="93d57730047493d07ebfb506f494ad78cbe1bd74703a4cbb9930ec40232e654e"
 
 NYANPASS_INSTALL_URL="${PULSEDNS_NYANPASS_INSTALLER_URL:-https://dl.nyafw.com/download/nyanpass-install.sh}"
-NYANPASS_INSTALL_SHA256="${PULSEDNS_NYANPASS_INSTALLER_SHA256:-ece867743399c6a4c262ca31292b79d81a97b0a6efa98ef309f75fdd3e5ca624}"
-NYANPASS_BINARY_BASE_URL="${PULSEDNS_NYANPASS_BINARY_BASE_URL:-https://dl.nyafw.com/download/zf-nc20260412}"
-NYANPASS_BINARY_RELEASE="${PULSEDNS_NYANPASS_BINARY_RELEASE:-0e6b2dce-7547-4b51-ab4f-36a45b92649a}"
-NYANPASS_BINARY_AMD64_SHA256="${PULSEDNS_NYANPASS_BINARY_AMD64_SHA256:-dcd751c7cb6efbe4c28fe35e026b312e01935a7dc81cb5a37386d67c2539da95}"
-NYANPASS_BINARY_AMD64V3_SHA256="${PULSEDNS_NYANPASS_BINARY_AMD64V3_SHA256:-46b6c894a37b606888f491c6273a6a1d0cec4a176e7760c4ffb9b3c89c921a24}"
-NYANPASS_BINARY_ARM64_SHA256="${PULSEDNS_NYANPASS_BINARY_ARM64_SHA256:-06a97fb08e5e3579e3b8e92e5c6d17a60edee6c6c77fb0274d35cf378898b365}"
+NYANPASS_INSTALL_SHA256="${PULSEDNS_NYANPASS_INSTALLER_SHA256:-1e1bf1708bd1f1b1d46e778a3f88d8858202fac9103c2af05961f6b478e1aef2}"
+NYANPASS_BINARY_BASE_URL="${PULSEDNS_NYANPASS_BINARY_BASE_URL:-https://dl.nyafw.com/download/zf-nc20261217}"
+NYANPASS_BINARY_RELEASE="${PULSEDNS_NYANPASS_BINARY_RELEASE:-28a531cb-09de-48f4-bd3e-a973daa23559}"
+NYANPASS_BINARY_AMD64_SHA256="${PULSEDNS_NYANPASS_BINARY_AMD64_SHA256:-48aad7dcc420614e611c7e60e46b813f956242c971bec7444b40b6e9af15b841}"
+NYANPASS_BINARY_AMD64V3_SHA256="${PULSEDNS_NYANPASS_BINARY_AMD64V3_SHA256:-e75bf0ab886872cb9bd5d1db76b872f7e23264582db2e4383f1f67471e960563}"
+NYANPASS_BINARY_ARM64_SHA256="${PULSEDNS_NYANPASS_BINARY_ARM64_SHA256:-588692357053a753bb4b9ba00ac1ba4bcfacee2d5cdcb656fc1e9babf93f912e}"
 NYANPASS_BINARY_URL=""
-NYANPASS_BINARY_SHA256=""
+NYANPASS_ARCH=""
+NYANPASS_DOWNLOAD_ERROR=""
 TASK_LOCK_FILE="/run/ddns-monitor-nyanpass.lock"
 NYANPASS_TIMEOUT=600
 NYANPASS_INPUT=""
@@ -787,11 +788,40 @@ select_nyanpass_binary() {
         *) return 1 ;;
     esac
     NYANPASS_BINARY_URL="${NYANPASS_BINARY_BASE_URL}/rel_nodeclient_linux_${arch}-${NYANPASS_BINARY_RELEASE}.zip"
-    case "$arch" in
-        amd64) NYANPASS_BINARY_SHA256="$NYANPASS_BINARY_AMD64_SHA256" ;;
-        amd64v3) NYANPASS_BINARY_SHA256="$NYANPASS_BINARY_AMD64V3_SHA256" ;;
-        arm64) NYANPASS_BINARY_SHA256="$NYANPASS_BINARY_ARM64_SHA256" ;;
-    esac
+    NYANPASS_ARCH="$arch"
+}
+
+# 官方最新版的下载路径由 rel_nodeclient_linux_<架构>.txt 给出，与官方安装器的取法相同。
+latest_nyanpass_binary_url() {
+    local listing="" pattern="^([A-Za-z0-9_-][A-Za-z0-9._-]*/)*rel_nodeclient_linux_${NYANPASS_ARCH}(-[A-Za-z0-9._-]+)?\.zip$"
+    listing=$(curl --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 20 --retry 2 -fLSs \
+        "https://dl.nyafw.com/download/rel_nodeclient_linux_${NYANPASS_ARCH}.txt") || return 1
+    listing="${listing//$'\r'/}"
+    [[ ${#listing} -le 200 && "$listing" =~ $pattern ]] || return 1
+    printf '%s' "https://dl.nyafw.com/download/${listing}"
+}
+
+# 优先安装官方最新版；最新版查询、下载或解压失败时，退回主控记录的备用版本。
+download_nyanpass_binary() {
+    local archive="$1" extract_dir="$2" latest="" url=""
+    NYANPASS_DOWNLOAD_ERROR="installer_download"
+    latest=$(latest_nyanpass_binary_url 2>/dev/null) || latest=""
+    [[ -n "$latest" ]] || log WARN "无法获取 Nyanpass 官方最新版地址，改用备用版本"
+    for url in "$latest" "$NYANPASS_BINARY_URL"; do
+        [[ -n "$url" ]] || continue
+        rm -f -- "$extract_dir/rel_nodeclient"
+        if ! curl --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 120 -fLSs "$url" -o "$archive"; then
+            log WARN "Nyanpass 二进制下载失败：${url##*/}"
+        elif ! verify_nyanpass_archive "$archive" "$extract_dir"; then
+            NYANPASS_DOWNLOAD_ERROR="installer_invalid"
+            log WARN "Nyanpass 二进制压缩包无效：${url##*/}"
+        else
+            NYANPASS_BINARY_URL="$url"
+            log INFO "使用 Nyanpass 二进制：${url#https://dl.nyafw.com/download/}"
+            return 0
+        fi
+    done
+    return 1
 }
 
 verify_nyanpass_archive() {
@@ -1174,15 +1204,13 @@ install_nyanpass_once() {
     NYANPASS_ARCHIVE_TMP="$archive"
     extract_dir=$(mktemp -d /tmp/nyanpass-extract.XXXXXX)
     NYANPASS_EXTRACT_TMP="$extract_dir"
-    select_nyanpass_binary || fail "当前 CPU 架构不受固定 Nyanpass 二进制支持"
+    select_nyanpass_binary || fail "Nyanpass 不支持当前 CPU 架构"
     curl --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 120 -fLSs "$NYANPASS_INSTALL_URL" -o "$installer" \
         || fail "Nyanpass 官方安装器下载失败"
     # 不再校验官方安装器和二进制的 SHA-256：上游更新脚本后固定的校验值会让安装全部失败。
     # 仍然只从官方 HTTPS 地址下载，并检查脚本语法和压缩包结构。
     bash -n "$installer" || fail "Nyanpass 官方安装器语法校验失败"
-    curl --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 120 -fLSs "$NYANPASS_BINARY_URL" -o "$archive" \
-        || fail "Nyanpass 固定二进制下载失败"
-    verify_nyanpass_archive "$archive" "$extract_dir" || fail "Nyanpass 固定二进制压缩包结构无效"
+    download_nyanpass_binary "$archive" "$extract_dir" || fail "Nyanpass 二进制下载失败或压缩包无效（官方最新版和备用版本都不可用）"
     warn "识别为 Nyanpass ${PARSED_NYANPASS_ROLE}；即将执行官方安装器${service_name:+（${service_name}）}"
     warn "安装器与 ${NYANPASS_BINARY_URL##*/} 均来自 Nyanpass 官方 HTTPS 下载地址"
     if [[ "$unattended" == "1" ]]; then
